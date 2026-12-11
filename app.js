@@ -54,6 +54,7 @@ function load() {
   } catch (e) { /* armazenamento indisponível */ }
   return emptyData();
 }
+function touch(k) { data.touched = data.touched || {}; data.touched[k] = true; }
 function save() {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(data)); }
   catch (e) { toast('Não foi possível salvar neste navegador (modo privado?). Faça backup.'); }
@@ -183,6 +184,7 @@ function historySVG(rows) {
 const routes = { inicio, transacoes, orcamento, contas, faturas, tags: tagsPage, metas, dados, ia, ajuda };
 
 function render() {
+  if (sync.locked) { $('#app').innerHTML = lockScreen(); bindLock(); return; }
   const route = (location.hash.replace('#/', '').split('?')[0]) || 'inicio';
   const fn = routes[route] || inicio;
   $$('.sidebar nav a').forEach(a => a.classList.toggle('active', a.dataset.route === (routes[route] ? route : 'inicio')));
@@ -481,7 +483,9 @@ function dados() {
       <label class="field" style="margin-top:14px">Restaurar backup (.json)<input type="file" id="restoreFile" accept=".json,application/json"></label>
       <div class="modal-actions" style="justify-content:flex-start"><button class="btn" data-act="restore">Restaurar (substitui tudo)</button><button class="btn" data-act="merge">Mesclar com os atuais</button></div>
       <hr style="border:0;border-top:1px solid var(--border);margin:18px 0">
-      <button class="btn danger" data-act="wipe">Apagar todos os dados deste navegador</button></div>
+      <button class="btn danger" data-act="wipe">Apagar todos os dados deste navegador</button>
+      ${sync.status === 'synced' ? '<button class="btn" data-act="forget" style="margin-left:8px">Sair (esquecer senha neste dispositivo)</button>' : ''}
+      ${sync.status === 'synced' ? `<p class="muted" style="font-size:13px;margin-top:12px">Dados sincronizados: ${fmtStamp(sync.updatedAt)}. Edições feitas aqui (tags, lançamentos) ficam neste dispositivo; para levar a todos, baixe o backup e envie ao Claude.</p>` : ''}</div>
   </div>`;
 }
 
@@ -525,8 +529,9 @@ function ajuda() {
       <li><b>Metas:</b> cadastre a meta (ex.: entrada do apartamento) e veja quanto precisa guardar por mês.</li>
     </ol>
     <h2>Privacidade</h2>
-    <ul><li>O site é só o programa. <b>Nenhum dado seu fica no site nem no GitHub</b>: tudo fica no armazenamento deste navegador.</li>
-    <li>Se limpar os dados do navegador, perde tudo: faça backup.</li>
+    <ul><li>Seus dados ficam no repositório <b>criptografados</b> (AES-256). Sem a senha, ninguém consegue ler, nem quem abrir o GitHub.</li>
+    <li>Cada dispositivo pede a senha uma vez e depois lembra. Para esquecer, use "Sair" em Importar / Backup.</li>
+    <li>Edições feitas no site (tags, lançamentos) ficam no dispositivo onde foram feitas. As atualizações dos bancos chegam a todos.</li>
     <li>Use o botão 👁 no topo para borrar os valores em público.</li></ul>
   </div>`;
 }
@@ -570,9 +575,10 @@ function txForm(t) {
           const dt = new Date(y, m - 1 + i, Math.min(d, 28));
           const tx = Object.assign({}, base, { id: uid(), amount: per, date: n > 1 ? `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}` : base.date, description: n > 1 ? `${desc} (${i + 1}/${n})` : desc });
           if (!tx.tags.length) applyRules(tx);
+          tx.local = true;
           data.transactions.push(tx);
         }
-      } else Object.assign(t, base);
+      } else { Object.assign(t, base); t.localEdit = true; }
       save(); closeModal(); render(); toast('Salvo.');
     };
   });
@@ -603,6 +609,7 @@ function accountForm(a) {
       const name = $('#aName', body).value.trim(); if (!name) return toast('Dê um nome à conta.');
       const v = { name, kind: $('#aKind', body).value, color: $('#aColor', body).value, initial: parseFloat($('#aInit', body).value) || 0, limit: parseFloat($('#aLimit', body).value) || 0, closingDay: parseInt($('#aClose', body).value, 10) || '', dueDay: parseInt($('#aDue', body).value, 10) || '' };
       if (isNew) data.accounts.push(Object.assign({ id: uid() }, v)); else Object.assign(a, v);
+      touch('accounts');
       save(); closeModal(); render(); toast('Conta salva.');
     };
   });
@@ -623,6 +630,7 @@ function tagForm(t) {
     $('#gSave', body).onclick = () => {
       const name = $('#gName', body).value.trim(); if (!name) return toast('Dê um nome à tag.');
       if (isNew) data.tags.push({ id: uid(), name, color: $('#gColor', body).value }); else Object.assign(t, { name, color: $('#gColor', body).value });
+      touch('tags');
       save(); closeModal(); render();
     };
   });
@@ -645,6 +653,7 @@ function goalForm(g) {
       const v = { name: $('#mName', body).value.trim(), target: parseFloat($('#mTarget', body).value) || 0, current: parseFloat($('#mCurrent', body).value) || 0, deadline: $('#mDeadline', body).value };
       if (!v.name || !v.target) return toast('Preencha nome e valor alvo.');
       if (isNew) data.goals.push(Object.assign({ id: uid() }, v)); else Object.assign(g, v);
+      touch('goals');
       save(); closeModal(); render();
     };
   });
@@ -657,7 +666,7 @@ function bulkTagForm() {
     <label class="field">Tag<select id="bTag">${data.tags.map(g => `<option value="${g.id}">${esc(g.name)}</option>`).join('')}</select></label>
     <div class="modal-actions"><button class="btn" id="bCancel">Cancelar</button><button class="btn primary" id="bSave">Aplicar</button></div>`, body => {
     $('#bCancel', body).onclick = closeModal;
-    $('#bSave', body).onclick = () => { const id = $('#bTag', body).value; list.forEach(t => { t.tags = [id]; }); save(); closeModal(); render(); toast('Tags aplicadas.'); };
+    $('#bSave', body).onclick = () => { const id = $('#bTag', body).value; list.forEach(t => { t.tags = [id]; t.localEdit = true; }); save(); closeModal(); render(); toast('Tags aplicadas.'); };
   });
 }
 
@@ -805,7 +814,7 @@ function bindPage(route) {
     if (ds.tx) return txForm(data.transactions.find(t => t.id === ds.tx));
     if (ds.editAcc) return accountForm(accById(ds.editAcc));
     if (ds.accTx) { ui.tx = Object.assign(blankFilter(), { account: ds.accTx }); location.hash = '#/transacoes'; return; }
-    if (ds.bill) { data.billsPaid[ds.bill] = !data.billsPaid[ds.bill]; if (!data.billsPaid[ds.bill]) delete data.billsPaid[ds.bill]; save(); return render(); }
+    if (ds.bill) { data.billsPaid[ds.bill] = !data.billsPaid[ds.bill]; if (!data.billsPaid[ds.bill]) delete data.billsPaid[ds.bill]; touch('billsPaid'); save(); return render(); }
     if (ds.editTag) return tagForm(tagById(ds.editTag));
     if (ds.tagTx) { ui.tx = Object.assign(blankFilter(), { tag: ds.tagTx }); location.hash = '#/transacoes'; return; }
     if (ds.delRule) { data.rules = data.rules.filter(r => r.id !== ds.delRule); save(); return render(); }
@@ -836,6 +845,7 @@ function bindPage(route) {
       });
       case 'wipe': if (confirm('Apagar TODOS os dados deste navegador? Baixe um backup antes.')) { data = emptyData(); save(); render(); toast('Dados apagados.'); } return;
       case 'demo': return loadDemo();
+      case 'forget': if (confirm('Esquecer a senha e os dados deste dispositivo?')) forgetKey(); return;
       case 'copyAI': navigator.clipboard.writeText(aiSummary()).then(() => toast('Resumo copiado.'), () => toast('Não consegui copiar; selecione o texto.')); return;
     }
   };
@@ -845,12 +855,12 @@ function bindPage(route) {
     ['#fmonth', '#facc', '#ftag', '#ftype', '#funtag'].forEach(s => $(s).onchange = () => { upd(); render(); });
     let timer; $('#fq').oninput = () => { clearTimeout(timer); timer = setTimeout(() => { upd(); render(); const q = $('#fq'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 250); };
   }
-  if (route === 'orcamento') $$('[data-budget]').forEach(inp => inp.onchange = () => { const v = parseFloat(inp.value); if (v > 0) data.budgets[inp.dataset.budget] = v; else delete data.budgets[inp.dataset.budget]; save(); render(); });
+  if (route === 'orcamento') $$('[data-budget]').forEach(inp => inp.onchange = () => { const v = parseFloat(inp.value); if (v > 0) data.budgets[inp.dataset.budget] = v; else delete data.budgets[inp.dataset.budget]; touch('budgets'); save(); render(); });
   if (route === 'tags') {
-    $$('[data-rule-match]').forEach(inp => inp.onchange = () => { const r = data.rules.find(x => x.id === inp.dataset.ruleMatch); r.match = inp.value.trim(); save(); });
-    $$('[data-rule-tag]').forEach(sel => sel.onchange = () => { const r = data.rules.find(x => x.id === sel.dataset.ruleTag); r.tagId = sel.value; save(); });
+    $$('[data-rule-match]').forEach(inp => inp.onchange = () => { const r = data.rules.find(x => x.id === inp.dataset.ruleMatch); r.match = inp.value.trim(); touch('rules'); save(); });
+    $$('[data-rule-tag]').forEach(sel => sel.onchange = () => { const r = data.rules.find(x => x.id === sel.dataset.ruleTag); r.tagId = sel.value; touch('rules'); save(); });
   }
-  if (route === 'metas') $('#profName').onchange = e => { data.profile.name = e.target.value.trim(); save(); };
+  if (route === 'metas') $('#profName').onchange = e => { data.profile.name = e.target.value.trim(); touch('profile'); save(); };
 }
 function blankFilter() { return { q: '', account: '', tag: '', type: '', month: '', day: '', untagged: false }; }
 
@@ -871,6 +881,91 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal
 window.addEventListener('hashchange', render);
 let rsz; window.addEventListener('resize', () => { clearTimeout(rsz); rsz = setTimeout(() => { if (!location.hash || location.hash === '#/inicio') render(); }, 200); });
 
+// ---------- Sincronização criptografada (data.enc no repositório) ----------
+const KEY_STORE = 'mf.key.v1';
+const sync = { locked: false, remote: null, updatedAt: null, status: 'local' };
+const b64d = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const b64e = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+
+async function deriveKey(pass, salt, iter) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, true, ['decrypt']);
+}
+async function decryptRemote(key) {
+  const r = sync.remote;
+  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64d(r.iv) }, key, b64d(r.ct));
+  return JSON.parse(new TextDecoder().decode(plain));
+}
+function storedKey() { try { return JSON.parse(localStorage.getItem(KEY_STORE)); } catch (e) { return null; } }
+
+function mergeRemote(remote) {
+  const local = data;
+  const out = Object.assign(emptyData(), remote);
+  const touched = local.touched || {};
+  // Transações: base remota; edições e lançamentos feitos neste dispositivo são mantidos.
+  const localById = new Map(local.transactions.map(t => [t.id, t]));
+  out.transactions = remote.transactions.map(t => { const l = localById.get(t.id); return l && l.localEdit ? l : t; });
+  const remoteIds = new Set(remote.transactions.map(t => t.id));
+  local.transactions.forEach(t => { if (t.local && !remoteIds.has(t.id)) out.transactions.push(t); });
+  // Tags novas criadas aqui
+  const remoteTags = new Set(remote.tags.map(t => t.id));
+  local.tags.forEach(t => { if (!remoteTags.has(t.id) && touched.tags) out.tags.push(t); });
+  ['rules', 'budgets', 'goals', 'billsPaid', 'profile', 'accounts'].forEach(k => { if (touched[k]) out[k] = local[k]; });
+  out.touched = touched;
+  out.remoteUpdatedAt = remote.updatedAt || sync.updatedAt;
+  return out;
+}
+
+async function loadRemote() {
+  let res;
+  try { res = await fetch('data.enc?t=' + Date.now(), { cache: 'no-store' }); } catch (e) { return; }
+  if (!res.ok) return;
+  try { sync.remote = await res.json(); } catch (e) { return; }
+  sync.updatedAt = sync.remote.updatedAt;
+  const k = storedKey();
+  if (k && k.salt === sync.remote.salt) {
+    try {
+      const key = await crypto.subtle.importKey('raw', b64d(k.key), 'AES-GCM', true, ['decrypt']);
+      applyRemote(await decryptRemote(key));
+      return;
+    } catch (e) { /* senha mudou */ }
+  }
+  sync.locked = true;
+}
+function applyRemote(remote) {
+  const isNew = data.remoteUpdatedAt !== (remote.updatedAt || sync.updatedAt);
+  data = mergeRemote(remote); save();
+  sync.locked = false; sync.status = 'synced';
+  if (isNew) setTimeout(() => toast('Dados atualizados em ' + fmtStamp(sync.updatedAt) + '.'), 300);
+  updateSyncNote();
+}
+function fmtStamp(iso) { if (!iso) return '—'; const d = new Date(iso); return d.toLocaleDateString('pt-BR') + ' ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); }
+function updateSyncNote() {
+  const el = $('.privacy-note');
+  if (el && sync.status === 'synced') el.textContent = '🔒 Dados criptografados. Última atualização: ' + fmtStamp(sync.updatedAt) + '.';
+}
+function lockScreen() {
+  return `<div class="card" style="max-width:420px;margin:40px auto;text-align:center">
+    <h2>🔒 Digite sua senha</h2><p class="sub">Seus dados estão criptografados. A senha fica lembrada neste dispositivo.</p>
+    <form id="lockForm"><input type="password" id="lockPass" autocomplete="current-password" placeholder="Senha" style="margin:8px 0 12px">
+    <button class="btn primary" style="width:100%" type="submit">Abrir</button></form><p class="neg" id="lockErr" style="min-height:1.4em"></p></div>`;
+}
+function bindLock() {
+  $('#lockForm').onsubmit = async e => {
+    e.preventDefault(); const btn = $('#lockForm button'); btn.disabled = true; btn.textContent = 'Abrindo…';
+    try {
+      const r = sync.remote;
+      const key = await deriveKey($('#lockPass').value.trim(), b64d(r.salt), r.iter);
+      const remote = await decryptRemote(key);
+      try { localStorage.setItem(KEY_STORE, JSON.stringify({ salt: r.salt, key: b64e(await crypto.subtle.exportKey('raw', key)) })); } catch (e2) { /* sem armazenamento */ }
+      applyRemote(remote); render();
+    } catch (err) { $('#lockErr').textContent = 'Senha incorreta.'; btn.disabled = false; btn.textContent = 'Abrir'; }
+  };
+  $('#lockPass').focus();
+}
+function forgetKey() { try { localStorage.removeItem(KEY_STORE); localStorage.removeItem(STORE_KEY); } catch (e) { /* ignora */ } location.reload(); }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !sync.locked && sync.status === 'synced') loadRemote().then(() => { if (!sync.locked) render(); }); });
+
 async function importFromHash() {
   // Link de importação: #importar=<deflate-raw + base64url>. O fragmento (#) nunca é enviado ao servidor.
   const m = location.hash.match(/^#importar=([A-Za-z0-9_-]+)$/);
@@ -890,4 +985,5 @@ async function importFromHash() {
 }
 
 applyPrefs();
-importFromHash().finally(render);
+$('#app').innerHTML = '<div class="empty-state">Carregando…</div>';
+importFromHash().then(loadRemote).finally(() => { render(); updateSyncNote(); });
