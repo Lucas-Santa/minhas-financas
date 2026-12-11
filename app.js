@@ -44,7 +44,7 @@ const ui = {
   month: monthKey(new Date()),
   donutMode: 'out',
   histRange: 6,
-  tx: { q: '', account: '', tag: '', type: '', month: '', day: '', untagged: false },
+  tx: { q: '', account: '', tag: '', type: '', month: monthKey(new Date()), day: '', untagged: false },
 };
 
 function load() {
@@ -89,6 +89,8 @@ function accById(id) { return data.accounts.find(a => a.id === id); }
 function signed(t) { return t.type === 'in' ? t.amount : -t.amount; }
 function isExpense(t) { return t.type === 'out' && !t.transfer; }
 function isIncome(t) { return t.type === 'in' && !t.transfer; }
+function isInvest(t) { return t.type === 'out' && t.transfer && (t.tags || []).some(id => (tagById(id) || {}).name === 'Investimentos'); }
+const pctStr = (v, total) => total ? (v / total * 100).toFixed(1).replace('.', ',') + '%' : '–';
 function txInMonth(key) { return data.transactions.filter(t => t.date.startsWith(key)); }
 
 function toast(msg) {
@@ -125,8 +127,10 @@ function bills(acc) {
     else if (t.transfer) map[k].payments += t.amount;
     else map[k].total -= t.amount;
   });
-  return Object.values(map).sort((a, b) => b.key.localeCompare(a.key));
+  return Object.values(map).sort((a, b) => a.key.localeCompare(b.key));
 }
+function dueOf(a, key) { return `${key}-${pad(Math.min(Number(a.dueDay) || 10, 28))}`; }
+function nextBill(a) { const t = todayISO(); return bills(a).find(b => !data.billsPaid[a.id + ':' + b.key] && dueOf(a, b.key) >= t); }
 function applyRules(t) {
   if (t.tags && t.tags.length) return t;
   const d = (t.description || '').toLowerCase();
@@ -211,7 +215,28 @@ function inicio() {
     <div class="card">${calendarCard(txs)}</div>
     <div class="card">${tagsCard(txs)}</div>
   </div>
+  <div class="card">${incomeCard(txs)}</div>
   <div class="card">${historyCard()}</div>`;
+}
+
+function incomeCard(txs) {
+  const income = txs.filter(isIncome).reduce((s, t) => s + t.amount, 0);
+  const parts = tagBreakdown(txs.filter(t => isExpense(t) || isInvest(t)));
+  const used = parts.reduce((s, p) => s + p.value, 0);
+  const left = income - used;
+  const head = `<h2>Para onde foi sua renda</h2><p class="sub">Quanto da renda de ${monthLabel(ui.month)} foi para cada tag (investimentos incluídos)</p>`;
+  if (!income) return head + '<p class="muted">Sem receitas neste mês.</p>';
+  const rows = left > 0 ? parts.concat([{ id: '_left', name: 'Sobrou', color: 'var(--green)', value: left }]) : parts;
+  const scale = Math.max(income, used);
+  return head + `
+    <div class="stack">${rows.map(p => `<i style="width:${(p.value / scale * 100).toFixed(2)}%;background:${p.color}" title="${esc(p.name)}: ${pctStr(p.value, income)}"></i>`).join('')}</div>
+    <div class="legend" style="margin-top:14px">${rows.map(p => `
+      <div class="legend-row"><span class="dot" style="background:${p.color}"></span><span>${p.id === '_left' ? '<b>Sobrou</b>' : esc(p.name)}</span>
+      <span class="bar"><i style="width:${Math.min(100, p.value / income * 100).toFixed(1)}%;background:${p.color}"></i></span>
+      <span class="num money">${fmt(p.value)}</span><span class="pct">${pctStr(p.value, income)}</span></div>`).join('')}</div>
+    <p style="margin-top:12px;font-size:14px">${left >= 0
+      ? `Renda <b class="money">${fmt(income)}</b> · usou <b class="money">${fmt(used)}</b> (${pctStr(used, income)}) · sobrou <b class="pos money">${fmt(left)}</b> (${pctStr(left, income)})`
+      : `Renda <b class="money">${fmt(income)}</b> · usou <b class="neg money">${fmt(used)}</b> (${pctStr(used, income)}). Passou <b class="neg money">${fmt(-left)}</b> da renda.`}</p>`;
 }
 
 function onboarding() {
@@ -246,7 +271,7 @@ function calendarCard(txs) {
     const intensity = v ? 0.12 + 0.88 * Math.sqrt(v / max) : 0;
     const style = v ? `style="background: rgba(var(--heat-rgb), ${intensity.toFixed(2)})"` : '';
     const cls = ['day', v ? '' : 'empty', intensity > 0.6 ? 'hot' : '', iso === today ? 'today' : ''].join(' ');
-    cells += `<div class="${cls}" ${style} data-day="${iso}" title="${fmtDate(iso)}: ${fmt(v)}"><span class="d">${d}</span><span class="v money">${v ? '<span class="cur">R$ </span>' + short(v).replace('R$ ', '') : '–'}</span></div>`;
+    cells += `<div class="${cls}" ${style} data-day="${iso}" title="${fmtDate(iso)}: ${fmt(v)}"><span class="d">${d}</span><span class="v money">${v ? (v < 1000 ? '<span class="cur">R$ </span>' : '') + short(v).replace('R$ ', '') : '–'}</span></div>`;
   }
   return `<h2>Saídas por dia</h2><p class="sub">${monthLabel(ui.month)} · quanto saiu em cada dia</p>
     <div style="display:flex;align-items:baseline;gap:10px;margin-bottom:12px;flex-wrap:wrap"><span class="kpi-value money" style="margin:0">${fmt(total)}</span><span class="muted" style="font-size:13px">em ${withOut} dias com saída</span></div>
@@ -275,8 +300,8 @@ function tagsCard(txs) {
   const parts = tagBreakdown(list);
   const total = parts.reduce((s, p) => s + p.value, 0);
   const untaggedCount = data.transactions.filter(t => !t.transfer && !(t.tags && t.tags.length)).length;
-  const top = parts.slice(0, 6);
-  return `<div class="card-head"><h2>Por tags</h2><span class="spacer"></span>
+  const top = parts;
+  return `<div class="card-head"><div><h2>Por tags</h2><p class="sub">% de cada tag sobre o total de ${ui.donutMode === 'out' ? 'despesas' : 'receitas'} do mês</p></div><span class="spacer"></span>
       <div class="seg"><button class="${ui.donutMode === 'out' ? 'on' : ''}" data-donut="out">Despesas</button><button class="${ui.donutMode === 'in' ? 'on' : ''}" data-donut="in">Receitas</button></div></div>
     <div class="donut-wrap">${donutSVG(parts, total, short(total), 'total no mês')}</div>
     <div class="legend">${top.length ? top.map(p => `
@@ -346,12 +371,13 @@ function transacoes() {
       <span class="spacer" style="flex:1"></span>
       <span class="muted">${list.length} lançamentos · <span class="pos money">${fmt(inc)}</span> · <span class="neg money">${fmt(exp)}</span></span>
     </div>
-    ${list.length ? `<div class="table-wrap"><table><thead><tr><th>Data</th><th>Descrição</th><th class="hide-sm">Conta</th><th>Tag</th><th class="amt">Valor</th></tr></thead><tbody>
+    ${list.length ? `<div class="table-wrap"><table><thead><tr><th>Data</th><th>Descrição</th><th class="hide-sm">Conta</th><th class="hide-sm">Tag</th><th class="amt">Valor</th></tr></thead><tbody>
       ${list.slice(0, 500).map(t => {
         const tag = tagById((t.tags || [])[0]); const acc = accById(t.accountId);
-        return `<tr data-tx="${t.id}" style="cursor:pointer"><td class="num">${fmtDate(t.date)}</td><td class="desc-cell" title="${esc(t.description)}">${esc(t.description)}${t.transfer ? ' <span class="pill">transferência</span>' : ''}</td>
+        return `<tr data-tx="${t.id}" style="cursor:pointer"><td class="num"><span class="lg-only">${fmtDate(t.date)}</span><span class="sm-only">${t.date.slice(8)}/${t.date.slice(5, 7)}</span></td><td class="desc-cell" title="${esc(t.description)}">${esc(t.description)}${t.transfer ? ' <span class="pill">transferência</span>' : ''}
+        <div class="sm-only sub-line">${tag ? `<span class="dot" style="background:${tag.color}"></span>${esc(tag.name)}` : (t.transfer ? '' : 'sem tag')}${acc ? ' · ' + esc(acc.name) : ''}</div></td>
         <td class="hide-sm">${acc ? esc(acc.name) : '<span class="muted">—</span>'}</td>
-        <td>${tag ? `<span class="pill"><span class="dot" style="background:${tag.color}"></span>${esc(tag.name)}</span>` : (t.transfer ? '' : '<span class="muted">—</span>')}</td>
+        <td class="hide-sm">${tag ? `<span class="pill"><span class="dot" style="background:${tag.color}"></span>${esc(tag.name)}</span>` : (t.transfer ? '' : '<span class="muted">—</span>')}</td>
         <td class="amt ${t.type === 'in' ? 'pos' : 'neg'}">${money(signed(t))}</td></tr>`;
       }).join('')}</tbody></table></div>${list.length > 500 ? '<p class="muted">Mostrando 500. Use os filtros.</p>' : ''}`
       : '<div class="empty-state">Nenhuma transação com esses filtros.</div>'}
@@ -363,6 +389,8 @@ function orcamento() {
   const spent = {}; txs.filter(isExpense).forEach(t => { const id = (t.tags || [])[0]; if (id) spent[id] = (spent[id] || 0) + t.amount; });
   const totalBudget = Object.values(data.budgets).reduce((s, v) => s + (Number(v) || 0), 0);
   const totalSpentBud = data.tags.filter(t => data.budgets[t.id]).reduce((s, t) => s + (spent[t.id] || 0), 0);
+  const totalExp = txs.filter(isExpense).reduce((s, t) => s + t.amount, 0);
+  const totalInc = txs.filter(isIncome).reduce((s, t) => s + t.amount, 0);
   return `<div class="page-head"><h1>Orçamento</h1><span class="spacer"></span>${monthNav()}</div>
   <div class="grid kpis" style="grid-template-columns:repeat(3,minmax(0,1fr))">
     <div class="card"><div class="kpi-label">Orçado no mês</div><div class="kpi-value">${money(totalBudget)}</div></div>
@@ -373,7 +401,8 @@ function orcamento() {
   <div class="list">${data.tags.filter(t => t.name !== 'Renda').map(t => {
     const b = Number(data.budgets[t.id]) || 0; const s = spent[t.id] || 0; const pct = b ? s / b * 100 : 0;
     return `<div class="list-item"><div class="row"><span class="dot" style="background:${t.color}"></span><strong>${esc(t.name)}</strong><span class="spacer"></span>
-      <span class="num"><span class="money">${fmt(s)}</span> de </span><input type="number" min="0" step="10" data-budget="${t.id}" value="${b || ''}" placeholder="sem limite" style="width:130px"></div>
+      <input type="number" min="0" step="10" data-budget="${t.id}" value="${b || ''}" placeholder="sem limite" aria-label="Limite ${esc(t.name)}" style="width:120px"></div>
+      <div class="muted" style="font-size:13px">Gasto <b class="money">${fmt(s)}</b> · ${pctStr(s, totalExp)} das despesas${totalInc ? ' · ' + pctStr(s, totalInc) + ' da renda' : ''}</div>
       ${b ? `<div class="progress ${pct > 100 ? 'over' : pct > 80 ? 'warn' : ''}"><i style="width:${Math.min(pct, 100)}%"></i></div><div class="muted" style="font-size:12px">${pct.toFixed(0)}% usado · ${pct > 100 ? 'passou ' + fmt(s - b) : 'resta ' + fmt(b - s)}</div>` : ''}</div>`;
   }).join('')}</div></div>`;
 }
@@ -385,13 +414,13 @@ function contas() {
   ${data.accounts.length ? `<div class="grid acc-grid">${data.accounts.map(a => {
     const bal = accountBalance(a);
     if (a.kind === 'cartao') {
-      const open = bills(a).find(b => !data.billsPaid[a.id + ':' + b.key]);
+      const open = nextBill(a);
       const used = bills(a).filter(b => !data.billsPaid[a.id + ':' + b.key]).reduce((s, b) => s + b.total - b.payments, 0);
       const lim = Number(a.limit) || 0;
       return `<div class="card acc-card" style="--c:${a.color}"><div class="type">${KIND_LABEL[a.kind]}</div><h2>${esc(a.name)}</h2>
         <div class="bal neg">${money(used)}</div><div class="muted" style="font-size:13px">em aberto${lim ? ' de ' + fmt(lim) + ' de limite' : ''}</div>
         ${lim ? `<div class="progress ${used / lim > .3 ? (used / lim > .8 ? 'over' : 'warn') : ''}" style="margin-top:8px"><i style="width:${Math.max(0, Math.min(100, used / lim * 100))}%"></i></div><div class="muted" style="font-size:12px;margin-top:4px">${Math.max(0, used / lim * 100).toFixed(0)}% do limite (ideal: abaixo de 30%)</div>` : ''}
-        <div class="muted" style="font-size:12px;margin-top:6px">Fecha dia ${a.closingDay || '—'} · vence dia ${a.dueDay || '—'}${open ? ' · próxima: ' + monthLabel(open.key) : ''}</div>
+        <div class="muted" style="font-size:12px;margin-top:6px">Fecha dia ${a.closingDay || '—'} · vence dia ${a.dueDay || '—'}${open ? `<br>Próxima a pagar: <b>${monthLabel(open.key)}</b> (vence ${fmtDate(dueOf(a, open.key)).slice(0, 5)}) · <span class="money">${fmt(open.total - open.payments)}</span>` : ''}</div>
         <div class="modal-actions"><button class="btn sm" data-edit-acc="${a.id}">Editar</button><button class="btn sm" data-acc-tx="${a.id}">Transações</button></div></div>`;
     }
     return `<div class="card acc-card" style="--c:${a.color}"><div class="type">${KIND_LABEL[a.kind] || a.kind}</div><h2>${esc(a.name)}</h2>
@@ -405,31 +434,35 @@ function faturas() {
   if (!cards.length) return `<div class="page-head"><h1>Faturas</h1></div><div class="card empty-state"><h3>Nenhum cartão cadastrado</h3><p>Cadastre um cartão em Contas (com dia de fechamento e vencimento).</p><button class="btn primary" data-act="newAccount">+ Cartão</button></div>`;
   return `<div class="page-head"><h1>Faturas</h1></div>
   <div class="grid">${cards.map(a => {
-    const bs = bills(a);
+    const bs = bills(a); const nb = nextBill(a);
     return `<div class="card"><div class="card-head"><div><h2>${esc(a.name)}</h2><p class="sub">Fecha dia ${a.closingDay || '—'} · vence dia ${a.dueDay || '—'}</p></div></div>
-    ${bs.length ? `<div class="table-wrap"><table><thead><tr><th>Fatura</th><th>Vencimento</th><th class="hide-sm">Compras</th><th class="amt">Total</th><th>Status</th></tr></thead><tbody>
+    ${bs.length ? `<div class="table-wrap"><table><thead><tr><th>Fatura</th><th class="hide-sm">Vencimento</th><th class="hide-sm">Compras</th><th class="amt">Total</th><th>Status</th></tr></thead><tbody>
     ${bs.map(b => {
       const paid = !!data.billsPaid[a.id + ':' + b.key];
-      const due = `${b.key}-${pad(Math.min(Number(a.dueDay) || 10, 28))}`;
+      const due = dueOf(a, b.key);
       const late = !paid && due < todayISO();
-      return `<tr><td>${cap(monthLabel(b.key))}</td><td class="num">${fmtDate(due)}</td><td class="hide-sm">${b.count}</td><td class="amt neg">${money(b.total)}</td>
-      <td><button class="btn sm ${paid ? '' : late ? 'danger' : ''}" data-bill="${a.id}:${b.key}">${paid ? '✓ Paga' : late ? 'Vencida' : 'Em aberto'}</button></td></tr>`;
+      const cur = nb && b.key === nb.key;
+      return `<tr${cur ? ' class="cur-bill"' : ''}><td>${cap(monthLabel(b.key))}${cur ? ' <span class="pill">próxima a pagar</span>' : ''}<div class="sm-only sub-line">vence ${fmtDate(due).slice(0, 5)}</div></td><td class="num hide-sm">${fmtDate(due)}</td><td class="hide-sm">${b.count}</td><td class="amt neg">${money(b.total)}</td>
+      <td><button class="btn sm ${paid ? '' : late ? 'danger' : ''}" data-bill="${a.id}:${b.key}">${paid ? '✓ Paga' : late ? 'Vencida' : 'Aberta'}</button></td></tr>`;
     }).join('')}</tbody></table></div>` : '<p class="muted">Sem lançamentos neste cartão.</p>'}</div>`;
   }).join('')}</div>`;
 }
 
 function tagsPage() {
   const totals = {}; const counts = {};
-  data.transactions.filter(t => !t.transfer).forEach(t => (t.tags || []).forEach(id => { totals[id] = (totals[id] || 0) + signed(t); counts[id] = (counts[id] || 0) + 1; }));
+  data.transactions.filter(t => !t.transfer || isInvest(t)).forEach(t => (t.tags || []).forEach(id => { totals[id] = (totals[id] || 0) + signed(t); counts[id] = (counts[id] || 0) + 1; }));
+  const allOut = data.transactions.filter(t => isExpense(t) || isInvest(t)).reduce((s, t) => s + t.amount, 0);
+  const allIn = data.transactions.filter(isIncome).reduce((s, t) => s + t.amount, 0);
+  const share = id => { const v = totals[id] || 0; return v ? pctStr(Math.abs(v), v < 0 ? allOut : allIn) : '–'; };
   return `<div class="page-head"><h1>Tags</h1><span class="spacer"></span><button class="btn primary" data-act="newTag">+ Tag</button></div>
   <div class="grid two">
-    <div class="card"><h2>Suas tags</h2><p class="sub">Total de todos os meses</p>
-      <div class="table-wrap"><table><thead><tr><th>Tag</th><th>Lanç.</th><th class="amt">Total</th><th></th></tr></thead><tbody>
-      ${data.tags.map(t => `<tr><td><span class="pill"><span class="dot" style="background:${t.color}"></span>${esc(t.name)}</span></td><td>${counts[t.id] || 0}</td><td class="amt ${(totals[t.id] || 0) >= 0 ? 'pos' : 'neg'}">${money(totals[t.id] || 0)}</td>
+    <div class="card"><h2>Suas tags</h2><p class="sub">Total de todos os meses · % sobre o total de despesas (ou de receitas)</p>
+      <div class="table-wrap"><table><thead><tr><th>Tag</th><th class="hide-sm">Lanç.</th><th class="amt">Total</th><th class="amt">%</th><th></th></tr></thead><tbody>
+      ${data.tags.map(t => `<tr><td><span class="pill"><span class="dot" style="background:${t.color}"></span>${esc(t.name)}</span></td><td class="hide-sm">${counts[t.id] || 0}</td><td class="amt ${(totals[t.id] || 0) >= 0 ? 'pos' : 'neg'}">${money(totals[t.id] || 0)}</td><td class="amt muted">${share(t.id)}</td>
         <td style="text-align:right;white-space:nowrap"><button class="btn sm" data-tag-tx="${t.id}">Ver</button> <button class="btn sm" data-edit-tag="${t.id}">Editar</button></td></tr>`).join('')}
       </tbody></table></div></div>
     <div class="card"><h2>Regras automáticas</h2><p class="sub">Se a descrição contém o texto, a transação recebe a tag ao importar ou lançar.</p>
-      <div class="list">${data.rules.map(r => `<div class="row" style="display:flex;gap:8px;align-items:center">
+      <div class="list">${data.rules.map(r => `<div class="rule-row">
         <input type="text" data-rule-match="${r.id}" value="${esc(r.match)}" placeholder="texto na descrição">
         <span>→</span><select data-rule-tag="${r.id}">${data.tags.map(t => `<option value="${t.id}" ${t.id === r.tagId ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
         <button class="icon-btn" data-del-rule="${r.id}" aria-label="Remover regra">✕</button></div>`).join('')}</div>

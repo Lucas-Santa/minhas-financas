@@ -203,3 +203,20 @@ pre.code { background: var(--surface-2); padding: 12px; border-radius: 10px; whi
 @media (max-width: 420px) {
   .kpis { grid-template-columns: minmax(0, 1fr); }
 }
+/* Revisão: renda, transações e faturas no celular */
+.stack { display: flex; height: 18px; border-radius: 9px; overflow: hidden; background: var(--surface-2); margin-top: 4px; }
+.stack > i { display: block; height: 100%; }
+.cal .v { white-space: nowrap; }
+.sm-only { display: none; }
+.sub-line { font-size: 12px; color: var(--muted); margin-top: 2px; display: none; align-items: center; gap: 5px; overflow: hidden; text-overflow: ellipsis; }
+.sub-line .dot { width: 8px; height: 8px; flex: none; }
+.rule-row { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.rule-row input, .rule-row select { min-width: 0; width: 100%; }
+tr.cur-bill td { background: var(--surface-2); }
+@media (max-width: 820px) {
+  .lg-only { display: none; }
+  span.sm-only { display: inline; }
+  div.sm-only { display: flex; }
+  .desc-cell { max-width: 0; width: 100%; }
+  th, td { padding: 10px 6px; }
+}
