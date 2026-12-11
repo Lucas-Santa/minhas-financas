@@ -54,11 +54,8 @@ function load() {
   } catch (e) { /* armazenamento indisponível */ }
   return emptyData();
 }
-function touch(k) { data.touched = data.touched || {}; data.touched[k] = true; }
-function save() {
-  try { localStorage.setItem(STORE_KEY, JSON.stringify(data)); }
-  catch (e) { toast('Não foi possível salvar neste navegador (modo privado?). Faça backup.'); }
-}
+function touch() { /* a sincronização detecta as mudanças sozinha */ }
+function fresh(list, obj) { return list.find(x => x.id === obj.id) || (list.push(obj), obj); }
 function loadPrefs() {
   try { return JSON.parse(localStorage.getItem(PREF_KEY)) || {}; } catch (e) { return {}; }
 }
@@ -221,7 +218,7 @@ function onboarding() {
   return `<div class="card empty-state">
     <h3>Bem-vindo ao seu controle financeiro</h3>
     <p>Comece cadastrando suas contas (Nubank, Santander, Inter…) e depois importe o extrato (CSV ou OFX) ou lance as transações.</p>
-    <p class="muted">🔒 Tudo fica salvo só neste navegador. Faça backup em <b>Importar / Backup</b>.</p>
+    <p class="muted">🔒 Seus dados ficam criptografados e iguais em todos os seus aparelhos.</p>
     <div class="modal-actions" style="justify-content:center">
       <button class="btn primary" data-act="newAccount">+ Cadastrar conta</button>
       <a class="btn" href="#/dados">Importar extrato / backup</a>
@@ -475,7 +472,8 @@ function dados() {
       ${data.accounts.length ? '' : '<p class="neg">Cadastre uma conta antes de importar.</p>'}
       <p class="muted" style="font-size:13px">Duplicadas (mesma data, valor e descrição na mesma conta) são ignoradas. As regras de tag são aplicadas automaticamente.</p>
       <div class="modal-actions"><button class="btn primary" data-act="import">Importar</button></div></div>
-    <div class="card"><h2>Backup</h2><p class="sub">Seus dados ficam só neste navegador. Baixe um backup com frequência e use-o para abrir no celular ou em outro computador.</p>
+    ${syncCard()}
+    <div class="card"><h2>Backup</h2><p class="sub">Cópia de segurança de tudo, para guardar com você.</p>
       <div class="modal-actions" style="justify-content:flex-start">
         <button class="btn primary" data-act="exportJSON">Baixar backup (.json)</button>
         <button class="btn" data-act="exportCSV">Exportar transações (.csv)</button>
@@ -483,10 +481,32 @@ function dados() {
       <label class="field" style="margin-top:14px">Restaurar backup (.json)<input type="file" id="restoreFile" accept=".json,application/json"></label>
       <div class="modal-actions" style="justify-content:flex-start"><button class="btn" data-act="restore">Restaurar (substitui tudo)</button><button class="btn" data-act="merge">Mesclar com os atuais</button></div>
       <hr style="border:0;border-top:1px solid var(--border);margin:18px 0">
-      <button class="btn danger" data-act="wipe">Apagar todos os dados deste navegador</button>
-      ${sync.status === 'synced' ? '<button class="btn" data-act="forget" style="margin-left:8px">Sair (esquecer senha neste dispositivo)</button>' : ''}
-      ${sync.status === 'synced' ? `<p class="muted" style="font-size:13px;margin-top:12px">Dados sincronizados: ${fmtStamp(sync.updatedAt)}. Edições feitas aqui (tags, lançamentos) ficam neste dispositivo; para levar a todos, baixe o backup e envie ao Claude.</p>` : ''}</div>
+      ${sync.status === 'synced' ? '<button class="btn" data-act="forget">Sair deste aparelho (esquecer senha)</button>' : '<button class="btn danger" data-act="wipe">Apagar todos os dados deste navegador</button>'}</div>
   </div>`;
+}
+
+const TOKEN_URL = 'https://github.com/settings/personal-access-tokens/new?name=Minhas%20Finan%C3%A7as&description=Sincroniza%C3%A7%C3%A3o%20do%20site&target_name=Lucas-Santa&expires_in=none&contents=write';
+function syncCard() {
+  if (sync.status !== 'synced') return '';
+  if (sync.token) return `<div class="card"><h2>Sincronização</h2>
+    <p>✅ <b>Ativa.</b> Tudo que você muda aqui aparece nos outros aparelhos em segundos, e vice-versa.</p>
+    <p class="muted" style="font-size:13px">Última gravação: ${fmtStamp(sync.updatedAt)}${sync.error ? '<br><span class="neg">' + esc(sync.error) + '</span>' : ''}</p>
+    <div class="modal-actions" style="justify-content:flex-start"><button class="btn" data-act="syncNow">Sincronizar agora</button><button class="btn" data-act="changeToken">Trocar token</button></div>
+    <div id="tokBox" hidden>${tokenForm()}</div></div>`;
+  return `<div class="card"><h2>Ativar sincronização</h2>
+    <p class="sub">Faça uma vez, em um aparelho só. Depois disso, qualquer alteração vale para todos.</p>
+    ${sync.error ? `<p class="neg">${esc(sync.error)}</p>` : ''}
+    <ol style="padding-left:18px;line-height:1.6;font-size:14px">
+      <li>Abra <a class="link" href="${TOKEN_URL}" target="_blank" rel="noopener">este link do GitHub</a> (entre na sua conta se pedir).</li>
+      <li><b>Expiration:</b> escolha <i>No expiration</i> (ou a maior opção).</li>
+      <li><b>Repository access:</b> <i>Only select repositories</i> → <b>minhas-financas</b>.</li>
+      <li><b>Permissions → Repository permissions → Contents:</b> <i>Read and write</i>.</li>
+      <li>Clique em <b>Generate token</b>, copie o código (começa com <code>github_pat_</code>) e cole abaixo.</li>
+    </ol>${tokenForm()}</div>`;
+}
+function tokenForm() {
+  return `<form id="tokForm" style="display:flex;gap:8px;flex-wrap:wrap"><input type="password" id="tokIn" placeholder="github_pat_…" autocomplete="off" style="flex:1;min-width:180px"><button class="btn primary" type="submit">Ativar</button></form>
+    <p class="muted" style="font-size:12px;margin-top:8px">O token é guardado criptografado com a sua senha. Ele só consegue mexer neste repositório.</p>`;
 }
 
 function aiSummary() {
@@ -531,7 +551,7 @@ function ajuda() {
     <h2>Privacidade</h2>
     <ul><li>Seus dados ficam no repositório <b>criptografados</b> (AES-256). Sem a senha, ninguém consegue ler, nem quem abrir o GitHub.</li>
     <li>Cada dispositivo pede a senha uma vez e depois lembra. Para esquecer, use "Sair" em Importar / Backup.</li>
-    <li>Edições feitas no site (tags, lançamentos) ficam no dispositivo onde foram feitas. As atualizações dos bancos chegam a todos.</li>
+    <li>Com a sincronização ativa, qualquer alteração (tag, lançamento, meta, orçamento) aparece em todos os aparelhos em segundos. Sem internet, fica guardada no aparelho e sobe quando a conexão voltar.</li>
     <li>Use o botão 👁 no topo para borrar os valores em público.</li></ul>
   </div>`;
 }
@@ -542,7 +562,7 @@ function openModal(title, body, onMount) {
   if (onMount) onMount($('#modalBody'));
   const first = $('#modalBody input, #modalBody select'); if (first) first.focus();
 }
-function closeModal() { $('#modal').hidden = true; $('#modalBody').innerHTML = ''; }
+function closeModal() { $('#modal').hidden = true; $('#modalBody').innerHTML = ''; if (sync.renderPending) setTimeout(softRender, 0); }
 
 function txForm(t) {
   const isNew = !t;
@@ -575,10 +595,9 @@ function txForm(t) {
           const dt = new Date(y, m - 1 + i, Math.min(d, 28));
           const tx = Object.assign({}, base, { id: uid(), amount: per, date: n > 1 ? `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}` : base.date, description: n > 1 ? `${desc} (${i + 1}/${n})` : desc });
           if (!tx.tags.length) applyRules(tx);
-          tx.local = true;
           data.transactions.push(tx);
         }
-      } else { Object.assign(t, base); t.localEdit = true; }
+      } else Object.assign(fresh(data.transactions, t), base);
       save(); closeModal(); render(); toast('Salvo.');
     };
   });
@@ -608,7 +627,7 @@ function accountForm(a) {
     $('#aSave', body).onclick = () => {
       const name = $('#aName', body).value.trim(); if (!name) return toast('Dê um nome à conta.');
       const v = { name, kind: $('#aKind', body).value, color: $('#aColor', body).value, initial: parseFloat($('#aInit', body).value) || 0, limit: parseFloat($('#aLimit', body).value) || 0, closingDay: parseInt($('#aClose', body).value, 10) || '', dueDay: parseInt($('#aDue', body).value, 10) || '' };
-      if (isNew) data.accounts.push(Object.assign({ id: uid() }, v)); else Object.assign(a, v);
+      if (isNew) data.accounts.push(Object.assign({ id: uid() }, v)); else Object.assign(fresh(data.accounts, a), v);
       touch('accounts');
       save(); closeModal(); render(); toast('Conta salva.');
     };
@@ -629,7 +648,7 @@ function tagForm(t) {
     };
     $('#gSave', body).onclick = () => {
       const name = $('#gName', body).value.trim(); if (!name) return toast('Dê um nome à tag.');
-      if (isNew) data.tags.push({ id: uid(), name, color: $('#gColor', body).value }); else Object.assign(t, { name, color: $('#gColor', body).value });
+      if (isNew) data.tags.push({ id: uid(), name, color: $('#gColor', body).value }); else Object.assign(fresh(data.tags, t), { name, color: $('#gColor', body).value });
       touch('tags');
       save(); closeModal(); render();
     };
@@ -652,7 +671,7 @@ function goalForm(g) {
     $('#mSave', body).onclick = () => {
       const v = { name: $('#mName', body).value.trim(), target: parseFloat($('#mTarget', body).value) || 0, current: parseFloat($('#mCurrent', body).value) || 0, deadline: $('#mDeadline', body).value };
       if (!v.name || !v.target) return toast('Preencha nome e valor alvo.');
-      if (isNew) data.goals.push(Object.assign({ id: uid() }, v)); else Object.assign(g, v);
+      if (isNew) data.goals.push(Object.assign({ id: uid() }, v)); else Object.assign(fresh(data.goals, g), v);
       touch('goals');
       save(); closeModal(); render();
     };
@@ -666,7 +685,7 @@ function bulkTagForm() {
     <label class="field">Tag<select id="bTag">${data.tags.map(g => `<option value="${g.id}">${esc(g.name)}</option>`).join('')}</select></label>
     <div class="modal-actions"><button class="btn" id="bCancel">Cancelar</button><button class="btn primary" id="bSave">Aplicar</button></div>`, body => {
     $('#bCancel', body).onclick = closeModal;
-    $('#bSave', body).onclick = () => { const id = $('#bTag', body).value; list.forEach(t => { t.tags = [id]; t.localEdit = true; }); save(); closeModal(); render(); toast('Tags aplicadas.'); };
+    $('#bSave', body).onclick = () => { const id = $('#bTag', body).value; list.forEach(t => { const c = data.transactions.find(x => x.id === t.id); if (c) c.tags = [id]; }); save(); closeModal(); render(); toast('Tags aplicadas.'); };
   });
 }
 
@@ -845,6 +864,8 @@ function bindPage(route) {
       });
       case 'wipe': if (confirm('Apagar TODOS os dados deste navegador? Baixe um backup antes.')) { data = emptyData(); save(); render(); toast('Dados apagados.'); } return;
       case 'demo': return loadDemo();
+      case 'syncNow': pull().then(() => push()); return toast('Sincronizando…');
+      case 'changeToken': $('#tokBox').hidden = false; return $('#tokIn').focus();
       case 'forget': if (confirm('Esquecer a senha e os dados deste dispositivo?')) forgetKey(); return;
       case 'copyAI': navigator.clipboard.writeText(aiSummary()).then(() => toast('Resumo copiado.'), () => toast('Não consegui copiar; selecione o texto.')); return;
     }
@@ -860,6 +881,17 @@ function bindPage(route) {
     $$('[data-rule-match]').forEach(inp => inp.onchange = () => { const r = data.rules.find(x => x.id === inp.dataset.ruleMatch); r.match = inp.value.trim(); touch('rules'); save(); });
     $$('[data-rule-tag]').forEach(sel => sel.onchange = () => { const r = data.rules.find(x => x.id === sel.dataset.ruleTag); r.tagId = sel.value; touch('rules'); save(); });
   }
+  const tf = $('#tokForm');
+  if (tf) tf.onsubmit = async e => {
+    e.preventDefault(); const tok = $('#tokIn').value.trim(); const btn = $('#tokForm button');
+    if (!/^(github_pat_|ghp_)/.test(tok)) return toast('Esse não parece um token do GitHub (começa com github_pat_).');
+    btn.disabled = true; btn.textContent = 'Ativando…';
+    try { await activateToken(tok); toast('Sincronização ativada em todos os aparelhos.'); render(); }
+    catch (err) {
+      toast(err.message === 'perm' ? 'O token não tem permissão de escrita. Confira o repositório e "Contents: Read and write".' : err.message === '401' ? 'Token inválido. Copie de novo.' : 'Sem conexão com o GitHub. Tente de novo.');
+      btn.disabled = false; btn.textContent = 'Ativar';
+    }
+  };
   if (route === 'metas') $('#profName').onchange = e => { data.profile.name = e.target.value.trim(); touch('profile'); save(); };
 }
 function blankFilter() { return { q: '', account: '', tag: '', type: '', month: '', day: '', untagged: false }; }
@@ -881,109 +913,319 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal
 window.addEventListener('hashchange', render);
 let rsz; window.addEventListener('resize', () => { clearTimeout(rsz); rsz = setTimeout(() => { if (!location.hash || location.hash === '#/inicio') render(); }, 200); });
 
-// ---------- Sincronização criptografada (data.enc no repositório) ----------
-const KEY_STORE = 'mf.key.v1';
-const sync = { locked: false, remote: null, updatedAt: null, status: 'local' };
-const b64d = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
-const b64e = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+// ---------- Sincronização entre dispositivos ----------
+// data.enc (AES-256-GCM) fica no branch "dados" do repositório. Lido e gravado pela API do GitHub
+// com um token que também fica criptografado (token.enc). Cada item tem _u (hora da última edição);
+// a mescla fica com a versão mais recente de cada item, então edições em aparelhos diferentes não se perdem.
+const REPO = 'Lucas-Santa/minhas-financas', BRANCH = 'dados';
+const API = 'https://api.github.com/repos/' + REPO + '/contents/';
+const RAW = 'https://raw.githubusercontent.com/' + REPO + '/' + BRANCH + '/';
+const KEY_STORE = 'mf.key.v1', TOKEN_STORE = 'mf.tok.v1';
+const POLL_MS = 15000;
+const COLS = ['accounts', 'transactions', 'tags', 'rules', 'goals'];
+const MAPS = ['budgets', 'billsPaid', 'profile'];
+const SYNC_FIELDS = ['version', 'profile', 'accounts', 'transactions', 'tags', 'rules', 'budgets', 'goals', 'billsPaid', 'deleted', 'mapU'];
+const sync = { locked: false, meta: null, key: null, token: null, tokenBad: null, sha: null, etag: null, updatedAt: null, status: 'local', net: 'ok', error: '', pushing: false, pending: false, dirty: false, rev: 0, timer: null, pushTimer: null, renderPending: false };
+let base = structuredClone(data);
+
+const b64d = s => Uint8Array.from(atob(String(s).replace(/\s/g, '')), c => c.charCodeAt(0));
+function b64e(buf) { const a = new Uint8Array(buf); let s = ''; for (let i = 0; i < a.length; i += 0x8000) s += String.fromCharCode.apply(null, a.subarray(i, i + 0x8000)); return btoa(s); }
+async function pipeBytes(bytes, ts) { return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(ts)).arrayBuffer()); }
 
 async function deriveKey(pass, salt, iter) {
-  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
-  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, true, ['decrypt']);
+  const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, k, { name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
 }
-async function decryptRemote(key) {
-  const r = sync.remote;
-  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64d(r.iv) }, key, b64d(r.ct));
-  return JSON.parse(new TextDecoder().decode(plain));
+async function openBox(box, key) {
+  let bytes = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64d(box.iv) }, key, b64d(box.ct)));
+  if (box.z === 'deflate-raw') bytes = await pipeBytes(bytes, new DecompressionStream('deflate-raw'));
+  return JSON.parse(new TextDecoder().decode(bytes));
 }
-function storedKey() { try { return JSON.parse(localStorage.getItem(KEY_STORE)); } catch (e) { return null; } }
+async function sealBox(obj) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const plain = await pipeBytes(new TextEncoder().encode(JSON.stringify(obj)), new CompressionStream('deflate-raw'));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, sync.key, plain);
+  return JSON.stringify({ v: 2, z: 'deflate-raw', kdf: 'PBKDF2-SHA256', iter: sync.meta.iter, salt: sync.meta.salt, iv: b64e(iv), ct: b64e(ct), updatedAt: new Date().toISOString() });
+}
+function lsGet(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } }
+function lsSet(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* ignora */ } }
 
-function mergeRemote(remote) {
-  const local = data;
-  const out = Object.assign(emptyData(), remote);
-  const touched = local.touched || {};
-  // Transações: base remota; edições e lançamentos feitos neste dispositivo são mantidos.
-  const localById = new Map(local.transactions.map(t => [t.id, t]));
-  out.transactions = remote.transactions.map(t => { const l = localById.get(t.id); return l && l.localEdit ? l : t; });
-  const remoteIds = new Set(remote.transactions.map(t => t.id));
-  local.transactions.forEach(t => { if (t.local && !remoteIds.has(t.id)) out.transactions.push(t); });
-  // Tags novas criadas aqui
-  const remoteTags = new Set(remote.tags.map(t => t.id));
-  local.tags.forEach(t => { if (!remoteTags.has(t.id) && touched.tags) out.tags.push(t); });
-  ['rules', 'budgets', 'goals', 'billsPaid', 'profile', 'accounts'].forEach(k => { if (touched[k]) out[k] = local[k]; });
-  out.touched = touched;
-  out.remoteUpdatedAt = remote.updatedAt || sync.updatedAt;
+// --- GitHub ---
+async function ghGet(path, useEtag) {
+  if (!sync.token) {
+    const r = await fetch(RAW + path + '?t=' + Date.now(), { cache: 'no-store' });
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error('net');
+    return { text: await r.text(), sha: null };
+  }
+  const headers = { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + sync.token };
+  if (useEtag && sync.etag) headers['If-None-Match'] = sync.etag;
+  const r = await fetch(API + path + '?ref=' + BRANCH, { headers, cache: 'no-store' });
+  if (r.status === 304) return { same: true };
+  if (r.status === 404) return null;
+  if (r.status === 401) { tokenInvalid(); throw new Error('401'); }
+  if (!r.ok) throw new Error('net');
+  const j = await r.json();
+  if (path === 'data.enc') sync.etag = r.headers.get('ETag');
+  return { text: new TextDecoder().decode(b64d(j.content)), sha: j.sha };
+}
+async function ghPut(path, text, sha, message) {
+  const body = { message, content: btoa(text), branch: BRANCH };
+  if (sha) body.sha = sha;
+  const json = JSON.stringify(body);
+  const r = await fetch(API + path, { method: 'PUT', keepalive: json.length < 60000, headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + sync.token, 'Content-Type': 'application/json' }, body: json });
+  if (r.status === 409 || r.status === 422) return { conflict: true };
+  if (r.status === 401) { tokenInvalid(); throw new Error('401'); }
+  if (r.status === 403 || r.status === 404) throw new Error('perm');
+  if (!r.ok) throw new Error('net');
+  return { sha: (await r.json()).content.sha };
+}
+function tokenInvalid() {
+  sync.tokenBad = sync.token; sync.token = null; lsSet(TOKEN_STORE, null);
+  sync.error = 'O token do GitHub expirou ou foi revogado. Cole um novo em Importar / Backup para voltar a sincronizar.';
+}
+async function fetchToken() {
+  try {
+    const r = await fetch(RAW + 'token.enc?t=' + Date.now(), { cache: 'no-store' });
+    if (!r.ok) return;
+    const t = await openBox(await r.json(), sync.key);
+    if (t && t.token && t.token !== sync.tokenBad) { sync.token = t.token; lsSet(TOKEN_STORE, t.token); }
+  } catch (e) { /* sem token ainda */ }
+}
+
+// --- Mescla ---
+function itemKey(x) { const c = Object.assign({}, x); delete c._u; return JSON.stringify(c); }
+function stampDiff(cur, prev) {
+  const now = Date.now(); let n = 0;
+  cur.deleted = cur.deleted || {}; cur.mapU = cur.mapU || {};
+  COLS.forEach(k => {
+    const before = new Map((prev[k] || []).map(x => [x.id, x])); const seen = new Set();
+    (cur[k] || []).forEach(x => { seen.add(x.id); const b = before.get(x.id); if (!b || itemKey(b) !== itemKey(x)) { x._u = now; n++; } });
+    before.forEach((b, id) => { if (!seen.has(id)) { cur.deleted[id] = now; n++; } });
+  });
+  MAPS.forEach(k => {
+    const a = cur[k] || {}, b = prev[k] || {};
+    new Set([...Object.keys(a), ...Object.keys(b)]).forEach(key => { if (JSON.stringify(a[key]) !== JSON.stringify(b[key])) { cur.mapU[k + ':' + key] = now; n++; } });
+  });
+  return n;
+}
+function maxMerge(x, y) { const o = Object.assign({}, x); Object.entries(y || {}).forEach(([k, v]) => { if (!(o[k] >= v)) o[k] = v; }); return o; }
+function mergeData(a, b) {
+  const out = Object.assign(emptyData(), a);
+  out.deleted = maxMerge(a.deleted, b.deleted); out.mapU = maxMerge(a.mapU, b.mapU);
+  COLS.forEach(k => {
+    const res = new Map(); (a[k] || []).forEach(x => res.set(x.id, x));
+    (b[k] || []).forEach(x => {
+      const y = res.get(x.id), ux = x._u || 0, uy = y ? (y._u || 0) : -1;
+      if (!y || ux > uy || (ux === uy && itemKey(x) === itemKey(y))) res.set(x.id, x);
+    });
+    out[k] = [...res.values()].filter(x => !(out.deleted[x.id] > (x._u || 0)));
+  });
+  MAPS.forEach(k => {
+    const A = a[k] || {}, B = b[k] || {}, o = {};
+    new Set([...Object.keys(A), ...Object.keys(B)]).forEach(key => {
+      const src = ((b.mapU || {})[k + ':' + key] || 0) > ((a.mapU || {})[k + ':' + key] || 0) ? B : A;
+      if (key in src) o[key] = src[key];
+    });
+    out[k] = o;
+  });
   return out;
 }
+function payloadOf(d) { const o = {}; SYNC_FIELDS.forEach(k => { o[k] = d[k] === undefined ? ((k === 'deleted' || k === 'mapU') ? {} : null) : d[k]; }); return o; }
+function same(a, b) { return JSON.stringify(payloadOf(a)) === JSON.stringify(payloadOf(b)); }
+function legacyMerge(remote) {
+  // Dispositivo com dados da versão anterior: mantém o que foi editado aqui.
+  const local = data, touched = local.touched || {};
+  const out = Object.assign(emptyData(), remote);
+  const byId = new Map(local.transactions.map(t => [t.id, t]));
+  out.transactions = remote.transactions.map(t => { const l = byId.get(t.id); return l && l.localEdit ? l : t; });
+  const ids = new Set(remote.transactions.map(t => t.id));
+  local.transactions.forEach(t => { if (t.local && !ids.has(t.id)) out.transactions.push(t); });
+  const tagIds = new Set(remote.tags.map(t => t.id));
+  if (touched.tags) local.tags.forEach(t => { if (!tagIds.has(t.id)) out.tags.push(t); });
+  ['rules', 'budgets', 'goals', 'billsPaid', 'profile', 'accounts'].forEach(k => { if (touched[k]) out[k] = local[k]; });
+  out.transactions = out.transactions.map(t => { const c = Object.assign({}, t); delete c.local; delete c.localEdit; return c; });
+  return out;
+}
+function integrate(remote) {
+  remote = Object.assign(emptyData(), remote);
+  let merged;
+  if (data.sv === 2) merged = mergeData(remote, data);
+  else if (data.remoteUpdatedAt && data.transactions.length) { merged = legacyMerge(structuredClone(remote)); stampDiff(merged, remote); }
+  else merged = structuredClone(remote);
+  ['touched', 'remoteUpdatedAt', 'demo', 'updatedAt'].forEach(k => delete merged[k]);
+  merged.sv = 2;
+  const changed = !same(merged, data), needPush = !same(merged, remote);
+  data = merged; base = structuredClone(data); persist();
+  return { changed, needPush };
+}
 
-async function loadRemote() {
-  let res;
-  try { res = await fetch('data.enc?t=' + Date.now(), { cache: 'no-store' }); } catch (e) { return; }
-  if (!res.ok) return;
-  try { sync.remote = await res.json(); } catch (e) { return; }
-  sync.updatedAt = sync.remote.updatedAt;
-  const k = storedKey();
-  if (k && k.salt === sync.remote.salt) {
-    try {
-      const key = await crypto.subtle.importKey('raw', b64d(k.key), 'AES-GCM', true, ['decrypt']);
-      applyRemote(await decryptRemote(key));
-      return;
-    } catch (e) { /* senha mudou */ }
+// --- Fluxo ---
+function persist() { try { localStorage.setItem(STORE_KEY, JSON.stringify(data)); } catch (e) { toast('Não foi possível salvar neste navegador (modo privado?).'); } }
+function save() {
+  if (sync.status === 'synced') { data.sv = 2; if (stampDiff(data, base)) { sync.dirty = true; sync.rev++; } }
+  base = structuredClone(data); persist();
+  if (sync.dirty) schedulePush();
+}
+function schedulePush(ms = 1200) { clearTimeout(sync.pushTimer); sync.pushTimer = setTimeout(push, ms); setNet(sync.token ? 'saving' : sync.net); }
+async function push() {
+  if (!sync.token || sync.status !== 'synced') { updateSyncNote(); return; }
+  if (sync.pushing) { sync.pending = true; return; }
+  sync.pushing = true; setNet('saving');
+  try {
+    for (let i = 0; i < 5; i++) {
+      const rev = sync.rev;
+      const r = await ghGet('data.enc');
+      if (!r) throw new Error('net');
+      const box = JSON.parse(r.text);
+      const remote = Object.assign(emptyData(), await openBox(box, sync.key));
+      const merged = mergeData(remote, data);
+      let sha = r.sha, stamp = box.updatedAt;
+      if (!same(merged, remote)) {
+        const text = await sealBox(payloadOf(merged));
+        const p = await ghPut('data.enc', text, r.sha, 'Atualização pelo site');
+        if (p.conflict) continue;
+        sha = p.sha; stamp = JSON.parse(text).updatedAt;
+      }
+      sync.sha = sha; sync.etag = null; sync.updatedAt = stamp;
+      adopt(merged);
+      if (sync.rev === rev) sync.dirty = false;
+      sync.error = ''; setNet('ok');
+      break;
+    }
+  } catch (e) {
+    if (e.message === 'perm') sync.error = 'O token não tem permissão de escrita. Crie outro com "Contents: Read and write" neste repositório.';
+    setNet(navigator.onLine === false || e.message === 'net' ? 'offline' : 'error');
+    clearTimeout(sync.pushTimer); sync.pushTimer = setTimeout(push, 20000);
+  } finally {
+    sync.pushing = false;
+    if (sync.pending) { sync.pending = false; schedulePush(300); }
   }
-  sync.locked = true;
 }
-function applyRemote(remote) {
-  const isNew = data.remoteUpdatedAt !== (remote.updatedAt || sync.updatedAt);
-  data = mergeRemote(remote); save();
-  sync.locked = false; sync.status = 'synced';
-  if (isNew) setTimeout(() => toast('Dados atualizados em ' + fmtStamp(sync.updatedAt) + '.'), 300);
-  updateSyncNote();
+function adopt(merged) {
+  merged.sv = 2;
+  const next = mergeData(merged, data); next.sv = 2;
+  const changed = !same(next, data);
+  data = next; base = structuredClone(data); persist();
+  if (changed) softRender();
 }
+async function pull() {
+  if (sync.locked || !sync.key || sync.pushing || sync.status !== 'synced') return;
+  if (!sync.token) await fetchToken();
+  let r;
+  try { r = await ghGet('data.enc', true); } catch (e) { return setNet(e.message === '401' ? 'error' : 'offline'); }
+  if (!r) return setNet('offline');
+  if (r.same) return setNet(sync.dirty ? sync.net : 'ok');
+  const box = JSON.parse(r.text);
+  if (box.salt !== sync.meta.salt) { sync.key = null; lsSet(KEY_STORE, null); sync.locked = true; return render(); }
+  let remote;
+  try { remote = await openBox(box, sync.key); } catch (e) { return; }
+  if (sync.pushing) return;
+  sync.meta = box; sync.sha = r.sha; sync.updatedAt = box.updatedAt;
+  const res = integrate(remote);
+  if (res.changed) softRender();
+  if (res.needPush) { sync.dirty = true; schedulePush(); } else if (!sync.dirty) setNet('ok');
+}
+function softRender() {
+  const a = document.activeElement;
+  const typing = a && a.closest && a.closest('#app') && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
+  if (!$('#modal').hidden || typing) { sync.renderPending = true; return; }
+  sync.renderPending = false; render();
+}
+function setNet(s) { sync.net = s; updateSyncNote(); }
 function fmtStamp(iso) { if (!iso) return '—'; const d = new Date(iso); return d.toLocaleDateString('pt-BR') + ' ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); }
 function updateSyncNote() {
-  const el = $('.privacy-note');
-  if (el && sync.status === 'synced') el.textContent = '🔒 Dados criptografados. Última atualização: ' + fmtStamp(sync.updatedAt) + '.';
+  const el = $('.privacy-note'); if (!el || sync.status !== 'synced') return;
+  let msg;
+  if (!sync.token) msg = '⚠️ Edições ficam só neste aparelho. <a href="#/dados">Ativar sincronização</a>';
+  else if (sync.net === 'saving') msg = '⏳ Salvando…';
+  else if (sync.net === 'offline') msg = '📴 Sem conexão. Suas alterações estão guardadas aqui e sobem quando a internet voltar.';
+  else if (sync.net === 'error') msg = '⚠️ ' + esc(sync.error || 'Erro ao sincronizar.') + ' <a href="#/dados">Resolver</a>';
+  else msg = '🔄 Sincronizado em todos os aparelhos · ' + fmtStamp(sync.updatedAt);
+  el.innerHTML = msg;
 }
+
+// --- Senha ---
 function lockScreen() {
   return `<div class="card" style="max-width:420px;margin:40px auto;text-align:center">
     <h2>🔒 Digite sua senha</h2><p class="sub">Seus dados estão criptografados. A senha fica lembrada neste dispositivo.</p>
     <form id="lockForm"><input type="password" id="lockPass" autocomplete="current-password" placeholder="Senha" style="margin:8px 0 12px">
-    <button class="btn primary" style="width:100%" type="submit">Abrir</button></form><p class="neg" id="lockErr" style="min-height:1.4em"></p></div>`;
+    <button class="btn primary" style="width:100%" type="submit">Abrir</button></form><p class="neg" id="lockErr" style="min-height:1.4em">${esc(sync.error)}</p></div>`;
 }
 function bindLock() {
   $('#lockForm').onsubmit = async e => {
     e.preventDefault(); const btn = $('#lockForm button'); btn.disabled = true; btn.textContent = 'Abrindo…';
     try {
-      const r = sync.remote;
-      const key = await deriveKey($('#lockPass').value.trim(), b64d(r.salt), r.iter);
-      const remote = await decryptRemote(key);
-      try { localStorage.setItem(KEY_STORE, JSON.stringify({ salt: r.salt, key: b64e(await crypto.subtle.exportKey('raw', key)) })); } catch (e2) { /* sem armazenamento */ }
-      applyRemote(remote); render();
-    } catch (err) { $('#lockErr').textContent = 'Senha incorreta.'; btn.disabled = false; btn.textContent = 'Abrir'; }
+      if (!sync.meta) await loadBox();
+      if (!sync.meta) throw new Error('net');
+      const key = await deriveKey($('#lockPass').value.trim(), b64d(sync.meta.salt), sync.meta.iter);
+      const remote = await openBox(sync.meta, key);
+      sync.key = key; lsSet(KEY_STORE, { salt: sync.meta.salt, key: b64e(await crypto.subtle.exportKey('raw', key)) });
+      await afterUnlock(remote); render();
+      if (!sync.token) setTimeout(() => toast('Para editar em todos os aparelhos, ative a sincronização em Importar / Backup.'), 600);
+    } catch (err) {
+      $('#lockErr').textContent = err.message === 'net' ? 'Sem conexão. Tente de novo.' : 'Senha incorreta.';
+      btn.disabled = false; btn.textContent = 'Abrir';
+    }
   };
   $('#lockPass').focus();
 }
-function forgetKey() { try { localStorage.removeItem(KEY_STORE); localStorage.removeItem(STORE_KEY); } catch (e) { /* ignora */ } location.reload(); }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !sync.locked && sync.status === 'synced') loadRemote().then(() => { if (!sync.locked) render(); }); });
-
-async function importFromHash() {
-  // Link de importação: #importar=<deflate-raw + base64url>. O fragmento (#) nunca é enviado ao servidor.
-  const m = location.hash.match(/^#importar=([A-Za-z0-9_-]+)$/);
-  if (!m) return false;
-  history.replaceState(null, '', location.pathname + '#/inicio');
-  try {
-    const b64 = m[1].replace(/-/g, '+').replace(/_/g, '/');
-    const bin = Uint8Array.from(atob(b64 + '==='.slice((b64.length + 3) % 4)), c => c.charCodeAt(0));
-    const stream = new Blob([bin]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-    const obj = JSON.parse(await new Response(stream).text());
-    if (!obj.transactions) throw new Error('sem transações');
-    if (data.transactions.length && !confirm('Este link substitui os dados que já estão neste navegador. Continuar?')) return true;
-    data = Object.assign(emptyData(), obj); save();
-    toast(`${obj.transactions.length} lançamentos carregados.`);
-  } catch (e) { toast('Link de importação inválido ou navegador sem suporte. Use Importar / Backup.'); }
+async function loadBox() {
+  let r = null;
+  try { r = await ghGet('data.enc'); } catch (e) { if (e.message === '401') { try { r = await ghGet('data.enc'); } catch (e2) { /* offline */ } } }
+  if (!r) return false;
+  sync.meta = JSON.parse(r.text); sync.sha = r.sha; sync.updatedAt = sync.meta.updatedAt;
   return true;
 }
+async function afterUnlock(remote) {
+  sync.locked = false; sync.status = 'synced'; sync.error = sync.error && sync.token ? sync.error : '';
+  if (!sync.token) await fetchToken();
+  const res = integrate(remote);
+  if (res.needPush) { sync.dirty = true; schedulePush(); } else setNet('ok');
+  if (!sync.timer) sync.timer = setInterval(() => { if (document.visibilityState === 'visible') pull(); }, POLL_MS);
+  updateSyncNote();
+}
+function forgetKey() { lsSet(KEY_STORE, null); lsSet(TOKEN_STORE, null); try { localStorage.removeItem(STORE_KEY); } catch (e) { /* ignora */ } location.reload(); }
+
+async function activateToken(tok) {
+  const prev = sync.token; sync.token = tok; sync.tokenBad = null;
+  try {
+    for (let i = 0; i < 3; i++) {
+      const cur = await ghGet('token.enc');
+      const p = await ghPut('token.enc', await sealBox({ token: tok }), cur && cur.sha, 'Ativa sincronização');
+      if (!p.conflict) break;
+    }
+    lsSet(TOKEN_STORE, tok); sync.error = ''; sync.dirty = true; schedulePush(100);
+    return true;
+  } catch (e) {
+    sync.token = prev;
+    throw e;
+  }
+}
+
+async function boot() {
+  const k = lsGet(KEY_STORE);
+  sync.token = lsGet(TOKEN_STORE);
+  if (k) { try { sync.key = await crypto.subtle.importKey('raw', b64d(k.key), 'AES-GCM', true, ['encrypt', 'decrypt']); } catch (e) { sync.key = null; } }
+  const ok = await loadBox();
+  if (!ok) {
+    if (sync.key && data.sv === 2) { sync.status = 'synced'; sync.net = 'offline'; if (!sync.timer) sync.timer = setInterval(() => { if (document.visibilityState === 'visible') pull(); }, POLL_MS); return; }
+    sync.locked = true; sync.error = 'Sem conexão. Verifique a internet e tente de novo.'; return;
+  }
+  if (sync.key && k.salt === sync.meta.salt) {
+    try { await afterUnlock(await openBox(sync.meta, sync.key)); return; } catch (e) { /* senha mudou */ }
+  }
+  sync.key = null; sync.locked = true;
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') pull();
+  else if (sync.dirty && sync.token) { clearTimeout(sync.pushTimer); push(); }
+});
+window.addEventListener('online', () => { if (sync.dirty) schedulePush(100); else pull(); });
+window.addEventListener('beforeunload', e => { if (sync.dirty && sync.token) { e.preventDefault(); e.returnValue = ''; } });
+window.mfSync = { pull, push, sync };
 
 applyPrefs();
 $('#app').innerHTML = '<div class="empty-state">Carregando…</div>';
-importFromHash().then(loadRemote).finally(() => { render(); updateSyncNote(); });
+boot().finally(() => { render(); updateSyncNote(); });
