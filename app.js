@@ -1,0 +1,875 @@
+/* Minhas Finanças — app 100% local (dados no localStorage do navegador). */
+'use strict';
+
+// ---------- Estado ----------
+const STORE_KEY = 'mf.data.v1';
+const PREF_KEY = 'mf.prefs.v1';
+const PALETTE = ['#2f7de1', '#e0523c', '#11a36a', '#f2b705', '#8b5cf6', '#ec4899', '#0ea5b7', '#f97316', '#64748b', '#84cc16', '#a16207', '#be123c'];
+
+const DEFAULT_TAGS = [
+  ['Moradia', '#8b5cf6'], ['Alimentação', '#f2b705'], ['Transporte', '#0ea5b7'], ['Saúde', '#11a36a'],
+  ['Lazer', '#e0523c'], ['Assinaturas', '#ec4899'], ['Contas fixas', '#64748b'], ['Investimentos', '#2f7de1'],
+  ['Renda', '#11804a'], ['Negócios', '#f97316'], ['Compras', '#a16207'],
+];
+const DEFAULT_RULES = [
+  ['aluguel', 'Moradia'], ['pjbank', 'Moradia'], ['condom', 'Moradia'],
+  ['ifood', 'Alimentação'], ['mercado', 'Alimentação'], ['supermerc', 'Alimentação'], ['padaria', 'Alimentação'],
+  ['99', 'Transporte'], ['uber', 'Transporte'], ['posto', 'Transporte'], ['pedagio', 'Transporte'], ['sem parar', 'Transporte'],
+  ['farmac', 'Saúde'], ['drogaria', 'Saúde'], ['trasmontano', 'Saúde'],
+  ['netflix', 'Assinaturas'], ['spotify', 'Assinaturas'], ['google', 'Assinaturas'], ['adobe', 'Assinaturas'], ['playstation', 'Assinaturas'], ['claude', 'Assinaturas'],
+  ['claro', 'Contas fixas'], ['piratininga', 'Contas fixas'], ['cpfl', 'Contas fixas'], ['sabesp', 'Contas fixas'], ['simples nacional', 'Negócios'], ['kiwify', 'Negócios'],
+];
+
+function uid() { return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4); }
+
+function emptyData() {
+  const tags = DEFAULT_TAGS.map(([name, color]) => ({ id: uid(), name, color }));
+  const byName = Object.fromEntries(tags.map(t => [t.name, t.id]));
+  return {
+    version: 1,
+    profile: { name: '' },
+    accounts: [],
+    transactions: [],
+    tags,
+    rules: DEFAULT_RULES.map(([match, tag]) => ({ id: uid(), match, tagId: byName[tag] })),
+    budgets: {},
+    goals: [],
+    billsPaid: {},
+  };
+}
+
+let data = load();
+let prefs = loadPrefs();
+const ui = {
+  month: monthKey(new Date()),
+  donutMode: 'out',
+  histRange: 6,
+  tx: { q: '', account: '', tag: '', type: '', month: '', day: '', untagged: false },
+};
+
+function load() {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (raw) return Object.assign(emptyData(), JSON.parse(raw));
+  } catch (e) { /* armazenamento indisponível */ }
+  return emptyData();
+}
+function save() {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(data)); }
+  catch (e) { toast('Não foi possível salvar neste navegador (modo privado?). Faça backup.'); }
+}
+function loadPrefs() {
+  try { return JSON.parse(localStorage.getItem(PREF_KEY)) || {}; } catch (e) { return {}; }
+}
+function savePrefs() { try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch (e) { /* ignora */ } }
+
+// ---------- Utilidades ----------
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const BRL = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+const fmt = v => BRL.format(v || 0);
+const money = (v, cls = '') => `<span class="money num ${cls}">${fmt(v)}</span>`;
+function short(v) {
+  const a = Math.abs(v);
+  if (a >= 1e6) return 'R$ ' + (v / 1e6).toFixed(1).replace('.', ',') + 'mi';
+  if (a >= 1e3) return 'R$ ' + (v / 1e3).toFixed(1).replace('.', ',') + 'mil';
+  return 'R$ ' + Math.round(v);
+}
+const MONTHS = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+const MONTHS_S = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+function pad(n) { return String(n).padStart(2, '0'); }
+function monthKey(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1); }
+function todayISO() { const d = new Date(); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+function addMonths(key, n) { const [y, m] = key.split('-').map(Number); return monthKey(new Date(y, m - 1 + n, 1)); }
+function monthLabel(key) { const [y, m] = key.split('-').map(Number); return MONTHS[m - 1] + ' ' + y; }
+function fmtDate(iso) { const [y, m, d] = iso.split('-'); return `${d}/${m}/${y}`; }
+function cap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
+
+function tagById(id) { return data.tags.find(t => t.id === id); }
+function accById(id) { return data.accounts.find(a => a.id === id); }
+function signed(t) { return t.type === 'in' ? t.amount : -t.amount; }
+function isExpense(t) { return t.type === 'out' && !t.transfer; }
+function isIncome(t) { return t.type === 'in' && !t.transfer; }
+function txInMonth(key) { return data.transactions.filter(t => t.date.startsWith(key)); }
+
+function toast(msg) {
+  const el = $('#toast'); el.textContent = msg; el.hidden = false;
+  clearTimeout(toast._t); toast._t = setTimeout(() => { el.hidden = true; }, 2600);
+}
+
+// ---------- Cálculos ----------
+function accountBalance(acc) {
+  return (Number(acc.initial) || 0) + data.transactions.filter(t => t.accountId === acc.id).reduce((s, t) => s + signed(t), 0);
+}
+function cashBalance() {
+  return data.accounts.filter(a => a.kind !== 'cartao').reduce((s, a) => s + accountBalance(a), 0);
+}
+function monthTotals(key) {
+  const txs = txInMonth(key);
+  const income = txs.filter(isIncome).reduce((s, t) => s + t.amount, 0);
+  const expense = txs.filter(isExpense).reduce((s, t) => s + t.amount, 0);
+  return { income, expense, result: income - expense, txs };
+}
+function billKeyFor(acc, iso) {
+  const [y, m, d] = iso.split('-').map(Number);
+  const closing = Number(acc.closingDay) || 1;
+  let key = y + '-' + pad(m);
+  if (d >= closing) key = addMonths(key, 1);
+  return key;
+}
+function bills(acc) {
+  const map = {};
+  data.transactions.filter(t => t.accountId === acc.id).forEach(t => {
+    const k = billKeyFor(acc, t.date);
+    map[k] = map[k] || { key: k, total: 0, payments: 0, count: 0 };
+    if (t.type === 'out') { map[k].total += t.amount; map[k].count++; }
+    else if (t.transfer) map[k].payments += t.amount;
+    else map[k].total -= t.amount;
+  });
+  return Object.values(map).sort((a, b) => b.key.localeCompare(a.key));
+}
+function applyRules(t) {
+  if (t.tags && t.tags.length) return t;
+  const d = (t.description || '').toLowerCase();
+  const hits = [];
+  data.rules.forEach(r => {
+    if (!r.match || !r.tagId || !tagById(r.tagId)) return;
+    const m = r.match.toLowerCase();
+    const re = new RegExp('(^|[^a-z0-9])' + m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '([^a-z0-9]|$)');
+    if (re.test(d) && !hits.includes(r.tagId)) hits.push(r.tagId);
+  });
+  t.tags = hits.slice(0, 1);
+  if (/pagamento.*fatura|pagamento recebido|pgto.*cart|transfer[eê]ncia entre contas|aplica[cç][aã]o|resgate/i.test(t.description || '')) t.transfer = true;
+  return t;
+}
+
+// ---------- SVG ----------
+function donutSVG(parts, total, centerTop, centerBottom) {
+  const r = 70, c = 2 * Math.PI * r; let off = 0;
+  const segs = parts.filter(p => p.value > 0).map(p => {
+    const len = total ? (p.value / total) * c : 0;
+    const s = `<circle r="${r}" cx="100" cy="100" fill="none" stroke="${p.color}" stroke-width="26" stroke-dasharray="${Math.max(len - 1.5, 0)} ${c}" stroke-dashoffset="${-off}" transform="rotate(-90 100 100)"><title>${esc(p.name)}: ${fmt(p.value)}</title></circle>`;
+    off += len; return s;
+  }).join('');
+  return `<svg viewBox="0 0 200 200" width="210" height="210" role="img" aria-label="Gráfico de rosca">
+    <circle r="${r}" cx="100" cy="100" fill="none" stroke="var(--surface-2)" stroke-width="26"/>${segs}
+    <text x="100" y="98" text-anchor="middle" font-size="15" font-weight="700" fill="var(--text)" class="money">${esc(centerTop)}</text>
+    <text x="100" y="118" text-anchor="middle" font-size="11" fill="var(--muted)">${esc(centerBottom)}</text></svg>`;
+}
+function historySVG(rows) {
+  const W = Math.max(340, Math.min(760, window.innerWidth - 90)), H = 240, P = { l: 56, r: 12, t: 14, b: 30 };
+  const max = Math.max(1, ...rows.flatMap(r => [r.income, r.expense]));
+  const step = (W - P.l - P.r) / rows.length;
+  const bw = Math.min(26, step / 3);
+  const y = v => P.t + (H - P.t - P.b) * (1 - v / max);
+  let g = '';
+  for (let i = 0; i <= 4; i++) {
+    const v = (max / 4) * i, yy = y(v);
+    g += `<line x1="${P.l}" x2="${W - P.r}" y1="${yy}" y2="${yy}" stroke="var(--border)"/><text x="${P.l - 6}" y="${yy + 4}" text-anchor="end" font-size="11" fill="var(--muted)" class="money">${short(v)}</text>`;
+  }
+  let pts = [];
+  rows.forEach((r, i) => {
+    const cx = P.l + step * i + step / 2;
+    g += `<rect x="${cx - bw - 2}" y="${y(r.income)}" width="${bw}" height="${H - P.b - y(r.income)}" rx="4" fill="var(--green)"><title>Receitas ${r.label}: ${fmt(r.income)}</title></rect>`;
+    g += `<rect x="${cx + 2}" y="${y(r.expense)}" width="${bw}" height="${H - P.b - y(r.expense)}" rx="4" fill="var(--red)"><title>Despesas ${r.label}: ${fmt(r.expense)}</title></rect>`;
+    g += `<text x="${cx}" y="${H - 10}" text-anchor="middle" font-size="11" fill="var(--muted)">${r.label}</text>`;
+    pts.push(cx);
+  });
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Histórico de receitas e despesas">${g}</svg>`;
+}
+
+// ---------- Páginas ----------
+const routes = { inicio, transacoes, orcamento, contas, faturas, tags: tagsPage, metas, dados, ia, ajuda };
+
+function render() {
+  const route = (location.hash.replace('#/', '').split('?')[0]) || 'inicio';
+  const fn = routes[route] || inicio;
+  $$('.sidebar nav a').forEach(a => a.classList.toggle('active', a.dataset.route === (routes[route] ? route : 'inicio')));
+  $('#app').innerHTML = fn();
+  document.body.classList.remove('menu-open');
+  bindPage(route);
+}
+
+function monthNav() {
+  return `<div class="month-nav"><button class="btn sm" data-act="prevMonth" aria-label="Mês anterior">‹</button><strong>${cap(monthLabel(ui.month))}</strong><button class="btn sm" data-act="nextMonth" aria-label="Próximo mês">›</button></div>`;
+}
+
+function inicio() {
+  if (!data.accounts.length && !data.transactions.length) return onboarding();
+  const { income, expense, result, txs } = monthTotals(ui.month);
+  const greet = data.profile.name ? `Olá, ${esc(data.profile.name)}.` : 'Olá.';
+  return `
+  <div class="page-head"><div><h1>${greet}</h1><div class="muted">O que está acontecendo no mês?</div></div><span class="spacer"></span>${monthNav()}
+    <button class="btn primary" data-act="newTx">+ Transação</button></div>
+  <div class="grid kpis">
+    <div class="card"><div class="kpi-label">Resultado do período</div><div class="kpi-value ${result >= 0 ? 'pos' : 'neg'}">${money(result)}</div><div class="kpi-foot">receitas − despesas</div></div>
+    <div class="card"><div class="kpi-label">Receitas</div><div class="kpi-value pos">${money(income)}</div><div class="kpi-foot">${txs.filter(isIncome).length} entradas</div></div>
+    <div class="card"><div class="kpi-label">Despesas</div><div class="kpi-value neg">${money(expense)}</div><div class="kpi-foot">${txs.filter(isExpense).length} saídas</div></div>
+    <div class="card"><div class="kpi-label">Saldo em conta</div><div class="kpi-value">${money(cashBalance())}</div><div class="kpi-foot">contas + investimentos (sem cartões)</div></div>
+  </div>
+  <div class="grid two">
+    <div class="card">${calendarCard(txs)}</div>
+    <div class="card">${tagsCard(txs)}</div>
+  </div>
+  <div class="card">${historyCard()}</div>`;
+}
+
+function onboarding() {
+  return `<div class="card empty-state">
+    <h3>Bem-vindo ao seu controle financeiro</h3>
+    <p>Comece cadastrando suas contas (Nubank, Santander, Inter…) e depois importe o extrato (CSV ou OFX) ou lance as transações.</p>
+    <p class="muted">🔒 Tudo fica salvo só neste navegador. Faça backup em <b>Importar / Backup</b>.</p>
+    <div class="modal-actions" style="justify-content:center">
+      <button class="btn primary" data-act="newAccount">+ Cadastrar conta</button>
+      <a class="btn" href="#/dados">Importar extrato / backup</a>
+      <button class="btn" data-act="demo">Ver com dados de exemplo</button>
+    </div></div>`;
+}
+
+function calendarCard(txs) {
+  const [y, m] = ui.month.split('-').map(Number);
+  const first = new Date(y, m - 1, 1).getDay();
+  const days = new Date(y, m, 0).getDate();
+  const perDay = {};
+  txs.filter(isExpense).forEach(t => { const d = Number(t.date.slice(8, 10)); perDay[d] = (perDay[d] || 0) + t.amount; });
+  const vals = Object.values(perDay); const max = Math.max(1, ...vals);
+  const total = vals.reduce((a, b) => a + b, 0);
+  const withOut = vals.length;
+  let maxDay = 0, maxVal = 0; Object.entries(perDay).forEach(([d, v]) => { if (v > maxVal) { maxVal = v; maxDay = d; } });
+  const today = todayISO();
+  const pastDays = today.startsWith(ui.month) ? Number(today.slice(8)) : (ui.month < today.slice(0, 7) ? days : 0);
+  let cells = ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB'].map(d => `<div class="dow">${d}</div>`).join('');
+  for (let i = 0; i < first; i++) cells += '<div class="day blank"></div>';
+  for (let d = 1; d <= days; d++) {
+    const v = perDay[d] || 0;
+    const iso = `${ui.month}-${pad(d)}`;
+    const intensity = v ? 0.12 + 0.88 * Math.sqrt(v / max) : 0;
+    const style = v ? `style="background: rgba(var(--heat-rgb), ${intensity.toFixed(2)})"` : '';
+    const cls = ['day', v ? '' : 'empty', intensity > 0.6 ? 'hot' : '', iso === today ? 'today' : ''].join(' ');
+    cells += `<div class="${cls}" ${style} data-day="${iso}" title="${fmtDate(iso)}: ${fmt(v)}"><span class="d">${d}</span><span class="v money">${v ? '<span class="cur">R$ </span>' + short(v).replace('R$ ', '') : '–'}</span></div>`;
+  }
+  return `<h2>Saídas por dia</h2><p class="sub">${monthLabel(ui.month)} · quanto saiu em cada dia</p>
+    <div style="display:flex;align-items:baseline;gap:10px;margin-bottom:12px;flex-wrap:wrap"><span class="kpi-value money" style="margin:0">${fmt(total)}</span><span class="muted" style="font-size:13px">em ${withOut} dias com saída</span></div>
+    <div class="cal">${cells}</div>
+    <div class="cal-foot">
+      <div>MÉDIA POR DIA<strong class="money">${fmt(pastDays ? total / pastDays : 0)}</strong></div>
+      <div>MAIOR DIA<strong class="money">${maxDay ? pad(maxDay) + '/' + pad(m) + ' · ' + short(maxVal) : '–'}</strong></div>
+      <div>DIAS SEM SAÍDA<strong>${Math.max(0, pastDays - Object.keys(perDay).filter(d => d <= pastDays).length)}</strong></div>
+      <div class="muted" style="align-self:end">Toque num dia para ver as transações</div>
+    </div>`;
+}
+
+function tagBreakdown(list) {
+  const map = {}; let untagged = 0;
+  list.forEach(t => {
+    const tid = t.tags && t.tags[0];
+    if (tid && tagById(tid)) map[tid] = (map[tid] || 0) + t.amount; else untagged += t.amount;
+  });
+  const parts = Object.entries(map).map(([id, value]) => ({ id, name: tagById(id).name, color: tagById(id).color, value }));
+  if (untagged) parts.push({ id: '', name: 'Sem tag', color: '#3a3a40', value: untagged });
+  return parts.sort((a, b) => b.value - a.value);
+}
+
+function tagsCard(txs) {
+  const list = txs.filter(ui.donutMode === 'out' ? isExpense : isIncome);
+  const parts = tagBreakdown(list);
+  const total = parts.reduce((s, p) => s + p.value, 0);
+  const untaggedCount = data.transactions.filter(t => !t.transfer && !(t.tags && t.tags.length)).length;
+  const top = parts.slice(0, 6);
+  return `<div class="card-head"><h2>Por tags</h2><span class="spacer"></span>
+      <div class="seg"><button class="${ui.donutMode === 'out' ? 'on' : ''}" data-donut="out">Despesas</button><button class="${ui.donutMode === 'in' ? 'on' : ''}" data-donut="in">Receitas</button></div></div>
+    <div class="donut-wrap">${donutSVG(parts, total, short(total), 'total no mês')}</div>
+    <div class="legend">${top.length ? top.map(p => `
+      <div class="legend-row"><span class="dot" style="background:${p.color}"></span><span>${esc(p.name)}</span>
+      <span class="bar"><i style="width:${total ? (p.value / total * 100).toFixed(1) : 0}%;background:${p.color}"></i></span>
+      <span class="num money">${fmt(p.value)}</span><span class="pct">${total ? (p.value / total * 100).toFixed(1).replace('.', ',') : 0}%</span></div>`).join('') : '<p class="muted">Sem lançamentos neste mês.</p>'}
+    </div>
+    <div style="display:flex;flex-direction:column;gap:8px;margin-top:16px">
+      <a class="link" href="#/tags">Ver todas as tags <span class="pill">${data.tags.length}</span></a>
+      <button class="link" style="text-align:left" data-act="goUntagged">Dar tag às transações sem tag <span class="pill">${untaggedCount}</span></button>
+    </div>`;
+}
+
+function historyCard() {
+  const n = ui.histRange;
+  const rows = [];
+  for (let i = n - 1; i >= 0; i--) {
+    const k = addMonths(ui.month, -i);
+    const t = monthTotals(k);
+    rows.push({ label: MONTHS_S[Number(k.slice(5)) - 1] + '/' + k.slice(2, 4), income: t.income, expense: t.expense });
+  }
+  const ti = rows.reduce((s, r) => s + r.income, 0), te = rows.reduce((s, r) => s + r.expense, 0);
+  return `<div class="card-head"><div><h2>Histórico financeiro</h2><p class="sub">Receitas <span class="pos">■</span> e despesas <span class="neg">■</span> por mês</p></div><span class="spacer"></span>
+    <div class="seg">${[3, 6, 12].map(v => `<button class="${n === v ? 'on' : ''}" data-hist="${v}">${v === 12 ? '1A' : v + 'M'}</button>`).join('')}</div></div>
+    ${historySVG(rows)}
+    <div class="cal-foot"><div>RECEITAS NO PERÍODO<strong class="pos money">${fmt(ti)}</strong></div><div>DESPESAS NO PERÍODO<strong class="neg money">${fmt(te)}</strong></div><div>RESULTADO<strong class="money ${ti - te >= 0 ? 'pos' : 'neg'}">${fmt(ti - te)}</strong></div><div>MÉDIA DE SOBRA/MÊS<strong class="money">${fmt((ti - te) / n)}</strong></div></div>`;
+}
+
+function filteredTx() {
+  const f = ui.tx; const q = f.q.trim().toLowerCase();
+  return data.transactions.filter(t => {
+    if (f.month && !t.date.startsWith(f.month)) return false;
+    if (f.day && t.date !== f.day) return false;
+    if (f.account && t.accountId !== f.account) return false;
+    if (f.tag && !(t.tags || []).includes(f.tag)) return false;
+    if (f.type === 'in' && !isIncome(t)) return false;
+    if (f.type === 'out' && !isExpense(t)) return false;
+    if (f.type === 'transfer' && !t.transfer) return false;
+    if (f.untagged && ((t.tags && t.tags.length) || t.transfer)) return false;
+    if (q && !(t.description || '').toLowerCase().includes(q) && !(t.notes || '').toLowerCase().includes(q)) return false;
+    return true;
+  }).sort((a, b) => b.date.localeCompare(a.date));
+}
+
+function monthOptions(selected) {
+  const set = new Set(data.transactions.map(t => t.date.slice(0, 7))); set.add(monthKey(new Date()));
+  return [...set].sort().reverse().map(k => `<option value="${k}" ${k === selected ? 'selected' : ''}>${cap(monthLabel(k))}</option>`).join('');
+}
+
+function transacoes() {
+  const f = ui.tx; const list = filteredTx();
+  const inc = list.filter(isIncome).reduce((s, t) => s + t.amount, 0);
+  const exp = list.filter(isExpense).reduce((s, t) => s + t.amount, 0);
+  return `<div class="page-head"><h1>Transações</h1><span class="spacer"></span>
+    <button class="btn" data-act="bulkTag">Dar tag aos filtrados</button><button class="btn primary" data-act="newTx">+ Transação</button></div>
+  <div class="card">
+    <div class="filters">
+      <input class="search" type="search" id="fq" placeholder="Buscar descrição…" value="${esc(f.q)}">
+      <select id="fmonth"><option value="">Todos os meses</option>${monthOptions(f.month)}</select>
+      <select id="facc"><option value="">Todas as contas</option>${data.accounts.map(a => `<option value="${a.id}" ${a.id === f.account ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>
+      <select id="ftag"><option value="">Todas as tags</option>${data.tags.map(t => `<option value="${t.id}" ${t.id === f.tag ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
+      <select id="ftype"><option value="">Todos os tipos</option><option value="in" ${f.type === 'in' ? 'selected' : ''}>Receitas</option><option value="out" ${f.type === 'out' ? 'selected' : ''}>Despesas</option><option value="transfer" ${f.type === 'transfer' ? 'selected' : ''}>Transferências</option></select>
+    </div>
+    <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+      <label class="check"><input type="checkbox" id="funtag" ${f.untagged ? 'checked' : ''}> Só sem tag</label>
+      ${f.day ? `<span class="pill">Dia ${fmtDate(f.day)} <button class="link" data-act="clearDay">✕</button></span>` : ''}
+      <span class="spacer" style="flex:1"></span>
+      <span class="muted">${list.length} lançamentos · <span class="pos money">${fmt(inc)}</span> · <span class="neg money">${fmt(exp)}</span></span>
+    </div>
+    ${list.length ? `<div class="table-wrap"><table><thead><tr><th>Data</th><th>Descrição</th><th class="hide-sm">Conta</th><th>Tag</th><th class="amt">Valor</th></tr></thead><tbody>
+      ${list.slice(0, 500).map(t => {
+        const tag = tagById((t.tags || [])[0]); const acc = accById(t.accountId);
+        return `<tr data-tx="${t.id}" style="cursor:pointer"><td class="num">${fmtDate(t.date)}</td><td class="desc-cell" title="${esc(t.description)}">${esc(t.description)}${t.transfer ? ' <span class="pill">transferência</span>' : ''}</td>
+        <td class="hide-sm">${acc ? esc(acc.name) : '<span class="muted">—</span>'}</td>
+        <td>${tag ? `<span class="pill"><span class="dot" style="background:${tag.color}"></span>${esc(tag.name)}</span>` : (t.transfer ? '' : '<span class="muted">—</span>')}</td>
+        <td class="amt ${t.type === 'in' ? 'pos' : 'neg'}">${money(signed(t))}</td></tr>`;
+      }).join('')}</tbody></table></div>${list.length > 500 ? '<p class="muted">Mostrando 500. Use os filtros.</p>' : ''}`
+      : '<div class="empty-state">Nenhuma transação com esses filtros.</div>'}
+  </div>`;
+}
+
+function orcamento() {
+  const { txs } = monthTotals(ui.month);
+  const spent = {}; txs.filter(isExpense).forEach(t => { const id = (t.tags || [])[0]; if (id) spent[id] = (spent[id] || 0) + t.amount; });
+  const totalBudget = Object.values(data.budgets).reduce((s, v) => s + (Number(v) || 0), 0);
+  const totalSpentBud = data.tags.filter(t => data.budgets[t.id]).reduce((s, t) => s + (spent[t.id] || 0), 0);
+  return `<div class="page-head"><h1>Orçamento</h1><span class="spacer"></span>${monthNav()}</div>
+  <div class="grid kpis" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+    <div class="card"><div class="kpi-label">Orçado no mês</div><div class="kpi-value">${money(totalBudget)}</div></div>
+    <div class="card"><div class="kpi-label">Gasto nas tags orçadas</div><div class="kpi-value neg">${money(totalSpentBud)}</div></div>
+    <div class="card"><div class="kpi-label">Disponível</div><div class="kpi-value ${totalBudget - totalSpentBud >= 0 ? 'pos' : 'neg'}">${money(totalBudget - totalSpentBud)}</div></div>
+  </div>
+  <div class="card"><h2>Limite mensal por tag</h2><p class="sub">Defina quanto pode gastar por mês em cada tag. Vale para todos os meses.</p>
+  <div class="list">${data.tags.filter(t => t.name !== 'Renda').map(t => {
+    const b = Number(data.budgets[t.id]) || 0; const s = spent[t.id] || 0; const pct = b ? s / b * 100 : 0;
+    return `<div class="list-item"><div class="row"><span class="dot" style="background:${t.color}"></span><strong>${esc(t.name)}</strong><span class="spacer"></span>
+      <span class="num"><span class="money">${fmt(s)}</span> de </span><input type="number" min="0" step="10" data-budget="${t.id}" value="${b || ''}" placeholder="sem limite" style="width:130px"></div>
+      ${b ? `<div class="progress ${pct > 100 ? 'over' : pct > 80 ? 'warn' : ''}"><i style="width:${Math.min(pct, 100)}%"></i></div><div class="muted" style="font-size:12px">${pct.toFixed(0)}% usado · ${pct > 100 ? 'passou ' + fmt(s - b) : 'resta ' + fmt(b - s)}</div>` : ''}</div>`;
+  }).join('')}</div></div>`;
+}
+
+const KIND_LABEL = { corrente: 'Conta corrente', pj: 'Conta PJ', cartao: 'Cartão de crédito', investimento: 'Investimento', dinheiro: 'Dinheiro' };
+
+function contas() {
+  return `<div class="page-head"><h1>Contas</h1><span class="spacer"></span><button class="btn primary" data-act="newAccount">+ Conta</button></div>
+  ${data.accounts.length ? `<div class="grid acc-grid">${data.accounts.map(a => {
+    const bal = accountBalance(a);
+    if (a.kind === 'cartao') {
+      const open = bills(a).find(b => !data.billsPaid[a.id + ':' + b.key]);
+      const used = bills(a).filter(b => !data.billsPaid[a.id + ':' + b.key]).reduce((s, b) => s + b.total - b.payments, 0);
+      const lim = Number(a.limit) || 0;
+      return `<div class="card acc-card" style="--c:${a.color}"><div class="type">${KIND_LABEL[a.kind]}</div><h2>${esc(a.name)}</h2>
+        <div class="bal neg">${money(used)}</div><div class="muted" style="font-size:13px">em aberto${lim ? ' de ' + fmt(lim) + ' de limite' : ''}</div>
+        ${lim ? `<div class="progress ${used / lim > .3 ? (used / lim > .8 ? 'over' : 'warn') : ''}" style="margin-top:8px"><i style="width:${Math.min(100, used / lim * 100)}%"></i></div><div class="muted" style="font-size:12px;margin-top:4px">${(used / lim * 100).toFixed(0)}% do limite (ideal: abaixo de 30%)</div>` : ''}
+        <div class="muted" style="font-size:12px;margin-top:6px">Fecha dia ${a.closingDay || '—'} · vence dia ${a.dueDay || '—'}${open ? ' · próxima: ' + monthLabel(open.key) : ''}</div>
+        <div class="modal-actions"><button class="btn sm" data-edit-acc="${a.id}">Editar</button><button class="btn sm" data-acc-tx="${a.id}">Transações</button></div></div>`;
+    }
+    return `<div class="card acc-card" style="--c:${a.color}"><div class="type">${KIND_LABEL[a.kind] || a.kind}</div><h2>${esc(a.name)}</h2>
+      <div class="bal ${bal < 0 ? 'neg' : ''}">${money(bal)}</div>
+      <div class="modal-actions"><button class="btn sm" data-edit-acc="${a.id}">Editar</button><button class="btn sm" data-acc-tx="${a.id}">Transações</button></div></div>`;
+  }).join('')}</div>` : '<div class="card empty-state"><h3>Nenhuma conta</h3><p>Cadastre Nubank, Santander, Inter, cartões e investimentos.</p></div>'}`;
+}
+
+function faturas() {
+  const cards = data.accounts.filter(a => a.kind === 'cartao');
+  if (!cards.length) return `<div class="page-head"><h1>Faturas</h1></div><div class="card empty-state"><h3>Nenhum cartão cadastrado</h3><p>Cadastre um cartão em Contas (com dia de fechamento e vencimento).</p><button class="btn primary" data-act="newAccount">+ Cartão</button></div>`;
+  return `<div class="page-head"><h1>Faturas</h1></div>
+  <div class="grid">${cards.map(a => {
+    const bs = bills(a);
+    return `<div class="card"><div class="card-head"><div><h2>${esc(a.name)}</h2><p class="sub">Fecha dia ${a.closingDay || '—'} · vence dia ${a.dueDay || '—'}</p></div></div>
+    ${bs.length ? `<div class="table-wrap"><table><thead><tr><th>Fatura</th><th>Vencimento</th><th class="hide-sm">Compras</th><th class="amt">Total</th><th>Status</th></tr></thead><tbody>
+    ${bs.map(b => {
+      const paid = !!data.billsPaid[a.id + ':' + b.key];
+      const due = `${b.key}-${pad(Math.min(Number(a.dueDay) || 10, 28))}`;
+      const late = !paid && due < todayISO();
+      return `<tr><td>${cap(monthLabel(b.key))}</td><td class="num">${fmtDate(due)}</td><td class="hide-sm">${b.count}</td><td class="amt neg">${money(b.total)}</td>
+      <td><button class="btn sm ${paid ? '' : late ? 'danger' : ''}" data-bill="${a.id}:${b.key}">${paid ? '✓ Paga' : late ? 'Vencida' : 'Em aberto'}</button></td></tr>`;
+    }).join('')}</tbody></table></div>` : '<p class="muted">Sem lançamentos neste cartão.</p>'}</div>`;
+  }).join('')}</div>`;
+}
+
+function tagsPage() {
+  const totals = {}; const counts = {};
+  data.transactions.filter(t => !t.transfer).forEach(t => (t.tags || []).forEach(id => { totals[id] = (totals[id] || 0) + signed(t); counts[id] = (counts[id] || 0) + 1; }));
+  return `<div class="page-head"><h1>Tags</h1><span class="spacer"></span><button class="btn primary" data-act="newTag">+ Tag</button></div>
+  <div class="grid two">
+    <div class="card"><h2>Suas tags</h2><p class="sub">Total de todos os meses</p>
+      <div class="table-wrap"><table><thead><tr><th>Tag</th><th>Lanç.</th><th class="amt">Total</th><th></th></tr></thead><tbody>
+      ${data.tags.map(t => `<tr><td><span class="pill"><span class="dot" style="background:${t.color}"></span>${esc(t.name)}</span></td><td>${counts[t.id] || 0}</td><td class="amt ${(totals[t.id] || 0) >= 0 ? 'pos' : 'neg'}">${money(totals[t.id] || 0)}</td>
+        <td style="text-align:right;white-space:nowrap"><button class="btn sm" data-tag-tx="${t.id}">Ver</button> <button class="btn sm" data-edit-tag="${t.id}">Editar</button></td></tr>`).join('')}
+      </tbody></table></div></div>
+    <div class="card"><h2>Regras automáticas</h2><p class="sub">Se a descrição contém o texto, a transação recebe a tag ao importar ou lançar.</p>
+      <div class="list">${data.rules.map(r => `<div class="row" style="display:flex;gap:8px;align-items:center">
+        <input type="text" data-rule-match="${r.id}" value="${esc(r.match)}" placeholder="texto na descrição">
+        <span>→</span><select data-rule-tag="${r.id}">${data.tags.map(t => `<option value="${t.id}" ${t.id === r.tagId ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
+        <button class="icon-btn" data-del-rule="${r.id}" aria-label="Remover regra">✕</button></div>`).join('')}</div>
+      <div class="modal-actions"><button class="btn" data-act="newRule">+ Regra</button><button class="btn primary" data-act="applyRules">Aplicar às transações sem tag</button></div></div>
+  </div>`;
+}
+
+function metas() {
+  return `<div class="page-head"><h1>Perfil e Metas</h1><span class="spacer"></span><button class="btn primary" data-act="newGoal">+ Meta</button></div>
+  <div class="grid two">
+    <div class="card"><h2>Perfil</h2><label class="field">Seu nome (aparece no início)<input type="text" id="profName" value="${esc(data.profile.name)}"></label></div>
+    <div class="card"><h2>Resumo</h2>
+      <p>Saldo em conta: <strong>${money(cashBalance())}</strong></p>
+      <p>Guardado nas metas: <strong>${money(data.goals.reduce((s, g) => s + (Number(g.current) || 0), 0))}</strong></p></div>
+  </div>
+  <div class="grid acc-grid">${data.goals.length ? data.goals.map(g => {
+    const pct = g.target ? (g.current / g.target) * 100 : 0;
+    let pace = '';
+    if (g.deadline) {
+      const now = new Date(); const dl = new Date(g.deadline + 'T00:00:00');
+      const months = Math.max(1, (dl.getFullYear() - now.getFullYear()) * 12 + dl.getMonth() - now.getMonth());
+      pace = `Faltam ${fmt(Math.max(0, g.target - g.current))} até ${fmtDate(g.deadline)} → <strong class="money">${fmt(Math.max(0, g.target - g.current) / months)}/mês</strong>`;
+    }
+    return `<div class="card"><div class="card-head"><h2>${esc(g.name)}</h2><span class="spacer"></span><button class="btn sm" data-edit-goal="${g.id}">Editar</button></div>
+      <div class="kpi-value">${money(g.current)} <span class="muted" style="font-size:14px">de <span class="money">${fmt(g.target)}</span></span></div>
+      <div class="progress" style="margin:10px 0"><i style="width:${Math.min(100, pct)}%"></i></div>
+      <div class="muted" style="font-size:13px">${pct.toFixed(1)}% · ${pace}</div></div>`;
+  }).join('') : '<div class="card empty-state"><h3>Nenhuma meta</h3><p>Ex.: Entrada do apartamento — R$90.000 até 01/07/2027.</p></div>'}</div>`;
+}
+
+function dados() {
+  return `<div class="page-head"><h1>Importar / Backup</h1></div>
+  <div class="grid two">
+    <div class="card"><h2>Importar extrato</h2><p class="sub">CSV do Nubank (conta ou cartão), OFX do Santander/Inter/qualquer banco, ou CSV genérico (data, descrição, valor).</p>
+      <div class="form-grid">
+        <label class="field full">Conta de destino<select id="impAcc">${data.accounts.map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></label>
+        <label class="field full">Sinal dos valores no arquivo<select id="impSign"><option value="auto">Automático (cartão: positivo = gasto; conta: negativo = gasto)</option><option value="neg">Negativo = saída</option><option value="pos">Positivo = saída</option></select></label>
+        <label class="field full">Arquivo (.csv ou .ofx)<input type="file" id="impFile" accept=".csv,.ofx,.txt,text/csv"></label>
+      </div>
+      ${data.accounts.length ? '' : '<p class="neg">Cadastre uma conta antes de importar.</p>'}
+      <p class="muted" style="font-size:13px">Duplicadas (mesma data, valor e descrição na mesma conta) são ignoradas. As regras de tag são aplicadas automaticamente.</p>
+      <div class="modal-actions"><button class="btn primary" data-act="import">Importar</button></div></div>
+    <div class="card"><h2>Backup</h2><p class="sub">Seus dados ficam só neste navegador. Baixe um backup com frequência e use-o para abrir no celular ou em outro computador.</p>
+      <div class="modal-actions" style="justify-content:flex-start">
+        <button class="btn primary" data-act="exportJSON">Baixar backup (.json)</button>
+        <button class="btn" data-act="exportCSV">Exportar transações (.csv)</button>
+      </div>
+      <label class="field" style="margin-top:14px">Restaurar backup (.json)<input type="file" id="restoreFile" accept=".json,application/json"></label>
+      <div class="modal-actions" style="justify-content:flex-start"><button class="btn" data-act="restore">Restaurar (substitui tudo)</button><button class="btn" data-act="merge">Mesclar com os atuais</button></div>
+      <hr style="border:0;border-top:1px solid var(--border);margin:18px 0">
+      <button class="btn danger" data-act="wipe">Apagar todos os dados deste navegador</button></div>
+  </div>`;
+}
+
+function aiSummary() {
+  const lines = [];
+  lines.push(`Resumo financeiro gerado em ${fmtDate(todayISO())}`);
+  lines.push(`Saldo em conta: ${fmt(cashBalance())}`);
+  data.accounts.forEach(a => lines.push(`- ${a.name} (${KIND_LABEL[a.kind]}): ${a.kind === 'cartao' ? 'fatura em aberto ' + fmt(bills(a).filter(b => !data.billsPaid[a.id + ':' + b.key]).reduce((s, b) => s + b.total - b.payments, 0)) + (a.limit ? ' de limite ' + fmt(a.limit) : '') : fmt(accountBalance(a))}`));
+  for (let i = 2; i >= 0; i--) {
+    const k = addMonths(monthKey(new Date()), -i); const t = monthTotals(k);
+    lines.push(`\n${cap(monthLabel(k))}: receitas ${fmt(t.income)}, despesas ${fmt(t.expense)}, resultado ${fmt(t.result)}`);
+    tagBreakdown(t.txs.filter(isExpense)).forEach(p => lines.push(`  · ${p.name}: ${fmt(p.value)}`));
+  }
+  if (data.goals.length) { lines.push('\nMetas:'); data.goals.forEach(g => lines.push(`- ${g.name}: ${fmt(g.current)} de ${fmt(g.target)}${g.deadline ? ' até ' + fmtDate(g.deadline) : ''}`)); }
+  const budgets = data.tags.filter(t => data.budgets[t.id]);
+  if (budgets.length) { lines.push('\nOrçamentos mensais:'); budgets.forEach(t => lines.push(`- ${t.name}: ${fmt(data.budgets[t.id])}`)); }
+  return lines.join('\n');
+}
+
+function ia() {
+  return `<div class="page-head"><h1>Conectar IA</h1></div>
+  <div class="card prose"><h2>Analisar com o Claude</h2>
+    <p class="sub">Copie o resumo abaixo (sem números de conta nem documentos) e cole numa conversa com o Claude para pedir análise, cortes ou um plano.</p>
+    <pre class="code money" id="aiText">${esc(aiSummary())}</pre>
+    <div class="modal-actions" style="justify-content:flex-start"><button class="btn primary" data-act="copyAI">Copiar resumo</button><button class="btn" data-act="exportJSON">Baixar backup completo (.json)</button></div>
+    <p class="muted" style="font-size:13px">Para uma análise completa, envie o backup .json numa conversa privada. Não publique esse arquivo.</p></div>`;
+}
+
+function ajuda() {
+  return `<div class="page-head"><h1>Ajuda</h1></div>
+  <div class="card prose">
+    <h2>Como usar</h2>
+    <ol>
+      <li><b>Contas:</b> cadastre cada conta (corrente, PJ, investimento) com o saldo inicial, e cada cartão com limite, dia de fechamento e vencimento.</li>
+      <li><b>Importar:</b> baixe o extrato no app do banco e importe.
+        <ul><li><b>Nubank:</b> app → conta ou cartão → "Exportar extrato" (CSV), enviado por e-mail.</li>
+        <li><b>Santander / Inter:</b> internet banking → extrato → exportar em OFX.</li></ul></li>
+      <li><b>Tags:</b> crie regras (ex.: "ifood" → Alimentação). Lançamentos sem tag aparecem em "Dar tag às transações sem tag".</li>
+      <li><b>Transferências</b> (pagamento de fatura, Pix entre suas contas, aplicação/resgate) não contam como receita nem despesa. Marque "É transferência" no lançamento.</li>
+      <li><b>Orçamento:</b> defina limite mensal por tag e acompanhe a barra.</li>
+      <li><b>Metas:</b> cadastre a meta (ex.: entrada do apartamento) e veja quanto precisa guardar por mês.</li>
+    </ol>
+    <h2>Privacidade</h2>
+    <ul><li>O site é só o programa. <b>Nenhum dado seu fica no site nem no GitHub</b>: tudo fica no armazenamento deste navegador.</li>
+    <li>Se limpar os dados do navegador, perde tudo: faça backup.</li>
+    <li>Use o botão 👁 no topo para borrar os valores em público.</li></ul>
+  </div>`;
+}
+
+// ---------- Modais ----------
+function openModal(title, body, onMount) {
+  $('#modalTitle').textContent = title; $('#modalBody').innerHTML = body; $('#modal').hidden = false;
+  if (onMount) onMount($('#modalBody'));
+  const first = $('#modalBody input, #modalBody select'); if (first) first.focus();
+}
+function closeModal() { $('#modal').hidden = true; $('#modalBody').innerHTML = ''; }
+
+function txForm(t) {
+  const isNew = !t;
+  t = t || { date: todayISO(), description: '', amount: '', type: 'out', accountId: (data.accounts[0] || {}).id, tags: [], transfer: false, notes: '' };
+  openModal(isNew ? 'Nova transação' : 'Editar transação', `
+    <div class="form-grid">
+      <label class="field">Tipo<select id="tType"><option value="out" ${t.type === 'out' ? 'selected' : ''}>Despesa / saída</option><option value="in" ${t.type === 'in' ? 'selected' : ''}>Receita / entrada</option></select></label>
+      <label class="field">Data<input type="date" id="tDate" value="${t.date}"></label>
+      <label class="field full">Descrição<input type="text" id="tDesc" value="${esc(t.description)}" placeholder="Ex.: Aluguel dezembro"></label>
+      <label class="field">Valor (R$)<input type="number" id="tAmt" step="0.01" min="0" value="${t.amount}"></label>
+      <label class="field">Conta<select id="tAcc"><option value="">—</option>${data.accounts.map(a => `<option value="${a.id}" ${a.id === t.accountId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
+      <label class="field">Tag<select id="tTag"><option value="">Sem tag</option>${data.tags.map(g => `<option value="${g.id}" ${(t.tags || [])[0] === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select></label>
+      <label class="field">Parcelas (só nova)<input type="number" id="tInst" min="1" max="48" value="1" ${isNew ? '' : 'disabled'}></label>
+      <label class="check full"><input type="checkbox" id="tTransfer" ${t.transfer ? 'checked' : ''}> É transferência entre minhas contas / pagamento de fatura (não conta como receita nem despesa)</label>
+      <label class="field full">Observação<textarea id="tNotes" rows="2">${esc(t.notes || '')}</textarea></label>
+    </div>
+    <div class="modal-actions">${isNew ? '' : '<button class="btn danger" id="tDel">Excluir</button>'}<button class="btn" id="tCancel">Cancelar</button><button class="btn primary" id="tSave">Salvar</button></div>`, body => {
+    $('#tCancel', body).onclick = closeModal;
+    if (!isNew) $('#tDel', body).onclick = () => { if (confirm('Excluir esta transação?')) { data.transactions = data.transactions.filter(x => x.id !== t.id); save(); closeModal(); render(); } };
+    $('#tSave', body).onclick = () => {
+      const amount = Math.abs(parseFloat($('#tAmt', body).value));
+      const desc = $('#tDesc', body).value.trim();
+      if (!amount || !desc) return toast('Preencha descrição e valor.');
+      const base = { date: $('#tDate', body).value || todayISO(), description: desc, amount, type: $('#tType', body).value, accountId: $('#tAcc', body).value, tags: $('#tTag', body).value ? [$('#tTag', body).value] : [], transfer: $('#tTransfer', body).checked, notes: $('#tNotes', body).value };
+      if (isNew) {
+        const n = Math.max(1, parseInt($('#tInst', body).value, 10) || 1);
+        const per = Math.round(amount / n * 100) / 100;
+        for (let i = 0; i < n; i++) {
+          const [y, m, d] = base.date.split('-').map(Number);
+          const dt = new Date(y, m - 1 + i, Math.min(d, 28));
+          const tx = Object.assign({}, base, { id: uid(), amount: per, date: n > 1 ? `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}` : base.date, description: n > 1 ? `${desc} (${i + 1}/${n})` : desc });
+          if (!tx.tags.length) applyRules(tx);
+          data.transactions.push(tx);
+        }
+      } else Object.assign(t, base);
+      save(); closeModal(); render(); toast('Salvo.');
+    };
+  });
+}
+
+function accountForm(a) {
+  const isNew = !a;
+  a = a || { name: '', kind: 'corrente', initial: 0, limit: '', closingDay: '', dueDay: '', color: PALETTE[data.accounts.length % PALETTE.length] };
+  openModal(isNew ? 'Nova conta' : 'Editar conta', `
+    <div class="form-grid">
+      <label class="field full">Nome<input type="text" id="aName" value="${esc(a.name)}" placeholder="Ex.: Nubank PF, Cartão Santander"></label>
+      <label class="field">Tipo<select id="aKind">${Object.entries(KIND_LABEL).map(([k, v]) => `<option value="${k}" ${a.kind === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+      <label class="field">Cor<input type="color" id="aColor" value="${a.color}" style="height:40px;padding:2px"></label>
+      <label class="field full acc-cash">Saldo inicial (antes do primeiro lançamento importado)<input type="number" step="0.01" id="aInit" value="${a.initial || 0}"></label>
+      <label class="field acc-card-f">Limite<input type="number" step="0.01" id="aLimit" value="${a.limit || ''}"></label>
+      <label class="field acc-card-f">Dia de fechamento<input type="number" min="1" max="31" id="aClose" value="${a.closingDay || ''}"></label>
+      <label class="field acc-card-f">Dia de vencimento<input type="number" min="1" max="31" id="aDue" value="${a.dueDay || ''}"></label>
+    </div>
+    <div class="modal-actions">${isNew ? '' : '<button class="btn danger" id="aDel">Excluir</button>'}<button class="btn" id="aCancel">Cancelar</button><button class="btn primary" id="aSave">Salvar</button></div>`, body => {
+    const sync = () => { const card = $('#aKind', body).value === 'cartao'; $$('.acc-card-f', body).forEach(e => e.style.display = card ? '' : 'none'); $('.acc-cash', body).style.display = card ? 'none' : ''; };
+    $('#aKind', body).onchange = sync; sync();
+    $('#aCancel', body).onclick = closeModal;
+    if (!isNew) $('#aDel', body).onclick = () => {
+      const n = data.transactions.filter(t => t.accountId === a.id).length;
+      if (confirm(`Excluir a conta "${a.name}" e ${n} transações dela?`)) { data.accounts = data.accounts.filter(x => x.id !== a.id); data.transactions = data.transactions.filter(t => t.accountId !== a.id); save(); closeModal(); render(); }
+    };
+    $('#aSave', body).onclick = () => {
+      const name = $('#aName', body).value.trim(); if (!name) return toast('Dê um nome à conta.');
+      const v = { name, kind: $('#aKind', body).value, color: $('#aColor', body).value, initial: parseFloat($('#aInit', body).value) || 0, limit: parseFloat($('#aLimit', body).value) || 0, closingDay: parseInt($('#aClose', body).value, 10) || '', dueDay: parseInt($('#aDue', body).value, 10) || '' };
+      if (isNew) data.accounts.push(Object.assign({ id: uid() }, v)); else Object.assign(a, v);
+      save(); closeModal(); render(); toast('Conta salva.');
+    };
+  });
+}
+
+function tagForm(t) {
+  const isNew = !t;
+  t = t || { name: '', color: PALETTE[data.tags.length % PALETTE.length] };
+  openModal(isNew ? 'Nova tag' : 'Editar tag', `
+    <div class="form-grid"><label class="field">Nome<input type="text" id="gName" value="${esc(t.name)}"></label><label class="field">Cor<input type="color" id="gColor" value="${t.color}" style="height:40px;padding:2px"></label></div>
+    <div class="modal-actions">${isNew ? '' : '<button class="btn danger" id="gDel">Excluir</button>'}<button class="btn" id="gCancel">Cancelar</button><button class="btn primary" id="gSave">Salvar</button></div>`, body => {
+    $('#gCancel', body).onclick = closeModal;
+    if (!isNew) $('#gDel', body).onclick = () => {
+      if (!confirm(`Excluir a tag "${t.name}"? As transações ficam sem tag.`)) return;
+      data.tags = data.tags.filter(x => x.id !== t.id); data.rules = data.rules.filter(r => r.tagId !== t.id); delete data.budgets[t.id];
+      data.transactions.forEach(x => { x.tags = (x.tags || []).filter(id => id !== t.id); }); save(); closeModal(); render();
+    };
+    $('#gSave', body).onclick = () => {
+      const name = $('#gName', body).value.trim(); if (!name) return toast('Dê um nome à tag.');
+      if (isNew) data.tags.push({ id: uid(), name, color: $('#gColor', body).value }); else Object.assign(t, { name, color: $('#gColor', body).value });
+      save(); closeModal(); render();
+    };
+  });
+}
+
+function goalForm(g) {
+  const isNew = !g;
+  g = g || { name: '', target: '', current: 0, deadline: '' };
+  openModal(isNew ? 'Nova meta' : 'Editar meta', `
+    <div class="form-grid">
+      <label class="field full">Nome<input type="text" id="mName" value="${esc(g.name)}" placeholder="Ex.: Entrada do apartamento"></label>
+      <label class="field">Valor alvo (R$)<input type="number" step="0.01" id="mTarget" value="${g.target}"></label>
+      <label class="field">Já guardado (R$)<input type="number" step="0.01" id="mCurrent" value="${g.current}"></label>
+      <label class="field full">Prazo<input type="date" id="mDeadline" value="${g.deadline}"></label>
+    </div>
+    <div class="modal-actions">${isNew ? '' : '<button class="btn danger" id="mDel">Excluir</button>'}<button class="btn" id="mCancel">Cancelar</button><button class="btn primary" id="mSave">Salvar</button></div>`, body => {
+    $('#mCancel', body).onclick = closeModal;
+    if (!isNew) $('#mDel', body).onclick = () => { if (confirm('Excluir meta?')) { data.goals = data.goals.filter(x => x.id !== g.id); save(); closeModal(); render(); } };
+    $('#mSave', body).onclick = () => {
+      const v = { name: $('#mName', body).value.trim(), target: parseFloat($('#mTarget', body).value) || 0, current: parseFloat($('#mCurrent', body).value) || 0, deadline: $('#mDeadline', body).value };
+      if (!v.name || !v.target) return toast('Preencha nome e valor alvo.');
+      if (isNew) data.goals.push(Object.assign({ id: uid() }, v)); else Object.assign(g, v);
+      save(); closeModal(); render();
+    };
+  });
+}
+
+function bulkTagForm() {
+  const list = filteredTx().filter(t => !t.transfer);
+  if (!list.length) return toast('Nenhuma transação filtrada.');
+  openModal(`Dar tag a ${list.length} transações`, `
+    <label class="field">Tag<select id="bTag">${data.tags.map(g => `<option value="${g.id}">${esc(g.name)}</option>`).join('')}</select></label>
+    <div class="modal-actions"><button class="btn" id="bCancel">Cancelar</button><button class="btn primary" id="bSave">Aplicar</button></div>`, body => {
+    $('#bCancel', body).onclick = closeModal;
+    $('#bSave', body).onclick = () => { const id = $('#bTag', body).value; list.forEach(t => { t.tags = [id]; }); save(); closeModal(); render(); toast('Tags aplicadas.'); };
+  });
+}
+
+// ---------- Importação ----------
+function parseNumberBR(s) {
+  s = String(s).trim().replace(/[R$\s]/g, '');
+  if (!s) return NaN;
+  if (s.includes(',') && s.lastIndexOf(',') > s.lastIndexOf('.')) s = s.replace(/\./g, '').replace(',', '.');
+  else s = s.replace(/,/g, '');
+  return parseFloat(s);
+}
+function parseDateAny(s) {
+  s = String(s).trim();
+  let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/); if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  m = s.match(/^(\d{2})\/(\d{2})\/(\d{4})/); if (m) return `${m[3]}-${m[2]}-${m[1]}`;
+  m = s.match(/^(\d{4})(\d{2})(\d{2})/); if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  return null;
+}
+function splitCSVLine(line, delim) {
+  const out = []; let cur = '', q = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (c === '"') { if (q && line[i + 1] === '"') { cur += '"'; i++; } else q = !q; }
+    else if (c === delim && !q) { out.push(cur); cur = ''; }
+    else cur += c;
+  }
+  out.push(cur); return out.map(x => x.trim());
+}
+function parseCSV(text) {
+  const lines = text.replace(/^﻿/, '').split(/\r?\n/).filter(l => l.trim());
+  if (!lines.length) return [];
+  const delim = (lines[0].match(/;/g) || []).length > (lines[0].match(/,/g) || []).length ? ';' : ',';
+  const head = splitCSVLine(lines[0], delim).map(h => h.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, ''));
+  const find = re => head.findIndex(h => re.test(h));
+  let iDate = find(/^(data|date)/), iVal = find(/^(valor|amount|value|quantia)/), iDesc = find(/(descri|title|titulo|historico|estabelecimento|memo)/);
+  let start = 1;
+  if (iDate < 0 || iVal < 0) { iDate = 0; iDesc = 1; iVal = 2; start = 0; }
+  const rows = [];
+  for (let i = start; i < lines.length; i++) {
+    const c = splitCSVLine(lines[i], delim);
+    const date = parseDateAny(c[iDate] || ''); const val = parseNumberBR(c[iVal] || '');
+    if (!date || isNaN(val)) continue;
+    rows.push({ date, value: val, description: (iDesc >= 0 ? c[iDesc] : '') || 'Sem descrição' });
+  }
+  return rows;
+}
+function parseOFX(text) {
+  const rows = [];
+  const blocks = text.split(/<STMTTRN>/i).slice(1);
+  blocks.forEach(b => {
+    const get = tag => { const m = b.match(new RegExp('<' + tag + '>([^<\\r\\n]*)', 'i')); return m ? m[1].trim() : ''; };
+    const date = parseDateAny(get('DTPOSTED')); const value = parseNumberBR(get('TRNAMT').replace(',', '.'));
+    const description = get('MEMO') || get('NAME') || 'Sem descrição';
+    if (date && !isNaN(value)) rows.push({ date, value, description });
+  });
+  return rows;
+}
+function txFingerprint(t) { return [t.accountId, t.date, t.type, t.amount.toFixed(2), (t.description || '').toLowerCase().trim()].join('|'); }
+
+function doImport() {
+  const file = $('#impFile').files[0]; const accId = $('#impAcc').value;
+  if (!accId) return toast('Cadastre uma conta antes.');
+  if (!file) return toast('Escolha um arquivo.');
+  const acc = accById(accId); const signMode = $('#impSign').value;
+  const reader = new FileReader();
+  reader.onload = () => {
+    let text = reader.result;
+    const isOFX = /<OFX>|OFXHEADER/i.test(text);
+    const rows = isOFX ? parseOFX(text) : parseCSV(text);
+    if (!rows.length) return toast('Não reconheci lançamentos nesse arquivo.');
+    const posIsOut = signMode === 'pos' || (signMode === 'auto' && acc.kind === 'cartao' && !isOFX);
+    const existing = new Set(data.transactions.map(txFingerprint));
+    let added = 0, dup = 0;
+    rows.forEach(r => {
+      if (!r.value) return;
+      const out = posIsOut ? r.value > 0 : r.value < 0;
+      const t = { id: uid(), date: r.date, description: r.description, amount: Math.abs(r.value), type: out ? 'out' : 'in', accountId: accId, tags: [], transfer: false, notes: '' };
+      applyRules(t);
+      if (acc.kind === 'cartao' && t.type === 'in' && /pagamento/i.test(t.description)) t.transfer = true;
+      const fp = txFingerprint(t);
+      if (existing.has(fp)) { dup++; return; }
+      existing.add(fp); data.transactions.push(t); added++;
+    });
+    save(); toast(`${added} importadas${dup ? `, ${dup} duplicadas ignoradas` : ''}.`);
+    const months = rows.map(r => r.date.slice(0, 7)).sort(); ui.month = months[months.length - 1];
+    location.hash = '#/inicio'; render();
+  };
+  reader.readAsText(file, /\.ofx$/i.test(file.name) ? 'latin1' : 'utf-8');
+}
+
+function download(name, content, type) {
+  const blob = new Blob([content], { type }); const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+function exportCSV() {
+  const rows = [['data', 'descricao', 'valor', 'tipo', 'conta', 'tag', 'transferencia', 'observacao']];
+  [...data.transactions].sort((a, b) => a.date.localeCompare(b.date)).forEach(t => rows.push([t.date, t.description, signed(t).toFixed(2).replace('.', ','), t.type === 'in' ? 'receita' : 'despesa', (accById(t.accountId) || {}).name || '', (tagById((t.tags || [])[0]) || {}).name || '', t.transfer ? 'sim' : 'nao', t.notes || '']));
+  download(`transacoes-${todayISO()}.csv`, '﻿' + rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\n'), 'text/csv');
+}
+function readJSONFile(cb) {
+  const f = $('#restoreFile').files[0]; if (!f) return toast('Escolha o arquivo de backup.');
+  const r = new FileReader(); r.onload = () => { try { cb(JSON.parse(r.result)); } catch (e) { toast('Arquivo inválido.'); } }; r.readAsText(f);
+}
+
+function loadDemo() {
+  const d = emptyData(); const tag = n => d.tags.find(t => t.name === n).id;
+  const nub = { id: uid(), name: 'Conta corrente (exemplo)', kind: 'corrente', initial: 1200, color: '#8b5cf6' };
+  const card = { id: uid(), name: 'Cartão (exemplo)', kind: 'cartao', limit: 5000, closingDay: 3, dueDay: 10, color: '#e0523c' };
+  const inv = { id: uid(), name: 'Reserva CDB (exemplo)', kind: 'investimento', initial: 0, color: '#2f7de1' };
+  d.accounts = [nub, card, inv];
+  const now = new Date();
+  for (let i = 5; i >= 0; i--) {
+    const base = new Date(now.getFullYear(), now.getMonth() - i, 1); const k = monthKey(base);
+    const add = (day, desc, amount, type, acc, tg, transfer) => d.transactions.push({ id: uid(), date: `${k}-${pad(day)}`, description: desc, amount, type, accountId: acc.id, tags: tg ? [tag(tg)] : [], transfer: !!transfer, notes: '' });
+    add(5, 'Salário / cliente A', 5000, 'in', nub, 'Renda');
+    add(10, 'Cliente B', 1200 + Math.round(Math.random() * 400), 'in', nub, 'Renda');
+    add(12, 'Aluguel', 1450, 'out', nub, 'Moradia');
+    add(14, 'Plano de saúde', 420, 'out', nub, 'Saúde');
+    add(10, 'Pagamento de fatura', 900 + Math.round(Math.random() * 300), 'out', nub, null, true);
+    add(10, 'Pagamento recebido', 900, 'in', card, null, true);
+    add(15, 'Aplicação CDB', 800, 'out', nub, null, true);
+    add(15, 'Aplicação CDB', 800, 'in', inv, null, true);
+    [['Mercado', 'Alimentação', 180], ['iFood', 'Alimentação', 65], ['Posto', 'Transporte', 150], ['Streaming', 'Assinaturas', 40], ['Cinema', 'Lazer', 90], ['Farmácia', 'Saúde', 55], ['Loja online', 'Compras', 130]].forEach(([n, t, v], j) => {
+      add(2 + j * 3, n, Math.round(v * (0.6 + Math.random())), 'out', card, t);
+      if (j % 2 === 0) add(3 + j * 3, n, Math.round(v * (0.4 + Math.random() * 0.6)), 'out', card, Math.random() > .3 ? t : null);
+    });
+  }
+  d.goals = [{ id: uid(), name: 'Entrada do apartamento (exemplo)', target: 90000, current: 12000, deadline: `${now.getFullYear() + 1}-07-01` }];
+  d.budgets[tag('Alimentação')] = 600; d.budgets[tag('Lazer')] = 200; d.budgets[tag('Transporte')] = 300;
+  d.demo = true;
+  data = d; save(); render(); toast('Dados de exemplo carregados. Apague em Importar / Backup.');
+}
+
+// ---------- Eventos ----------
+function bindPage(route) {
+  const app = $('#app');
+  app.onclick = e => {
+    const el = e.target.closest('[data-act],[data-day],[data-donut],[data-hist],[data-tx],[data-edit-acc],[data-acc-tx],[data-bill],[data-edit-tag],[data-tag-tx],[data-del-rule],[data-edit-goal]');
+    if (!el) return;
+    const ds = el.dataset;
+    if (ds.day) { if (el.classList.contains('blank')) return; ui.tx = Object.assign(blankFilter(), { day: ds.day }); location.hash = '#/transacoes'; return; }
+    if (ds.donut) { ui.donutMode = ds.donut; return render(); }
+    if (ds.hist) { ui.histRange = Number(ds.hist); return render(); }
+    if (ds.tx) return txForm(data.transactions.find(t => t.id === ds.tx));
+    if (ds.editAcc) return accountForm(accById(ds.editAcc));
+    if (ds.accTx) { ui.tx = Object.assign(blankFilter(), { account: ds.accTx }); location.hash = '#/transacoes'; return; }
+    if (ds.bill) { data.billsPaid[ds.bill] = !data.billsPaid[ds.bill]; if (!data.billsPaid[ds.bill]) delete data.billsPaid[ds.bill]; save(); return render(); }
+    if (ds.editTag) return tagForm(tagById(ds.editTag));
+    if (ds.tagTx) { ui.tx = Object.assign(blankFilter(), { tag: ds.tagTx }); location.hash = '#/transacoes'; return; }
+    if (ds.delRule) { data.rules = data.rules.filter(r => r.id !== ds.delRule); save(); return render(); }
+    if (ds.editGoal) return goalForm(data.goals.find(g => g.id === ds.editGoal));
+    switch (ds.act) {
+      case 'prevMonth': ui.month = addMonths(ui.month, -1); return render();
+      case 'nextMonth': ui.month = addMonths(ui.month, 1); return render();
+      case 'newTx': if (!data.accounts.length) { toast('Cadastre uma conta primeiro.'); return accountForm(); } return txForm();
+      case 'newAccount': return accountForm();
+      case 'newTag': return tagForm();
+      case 'newGoal': return goalForm();
+      case 'bulkTag': return bulkTagForm();
+      case 'goUntagged': ui.tx = Object.assign(blankFilter(), { untagged: true }); location.hash = '#/transacoes'; return;
+      case 'clearDay': ui.tx.day = ''; return render();
+      case 'newRule': data.rules.push({ id: uid(), match: '', tagId: (data.tags[0] || {}).id }); save(); return render();
+      case 'applyRules': { let n = 0; data.transactions.forEach(t => { if (!(t.tags && t.tags.length) && !t.transfer) { applyRules(t); if (t.tags.length) n++; } }); save(); render(); return toast(`${n} transações receberam tag.`); }
+      case 'import': return doImport();
+      case 'exportJSON': return download(`financas-backup-${todayISO()}.json`, JSON.stringify(data, null, 1), 'application/json');
+      case 'exportCSV': return exportCSV();
+      case 'restore': return readJSONFile(obj => { if (!obj.transactions) return toast('Backup inválido.'); if (!confirm('Substituir todos os dados atuais pelo backup?')) return; data = Object.assign(emptyData(), obj); save(); toast('Backup restaurado.'); location.hash = '#/inicio'; render(); });
+      case 'merge': return readJSONFile(obj => {
+        if (!obj.transactions) return toast('Backup inválido.');
+        const ids = o => new Set(o.map(x => x.id));
+        ['accounts', 'tags', 'rules', 'goals'].forEach(k => { const have = ids(data[k]); (obj[k] || []).forEach(x => { if (!have.has(x.id)) data[k].push(x); }); });
+        const fps = new Set(data.transactions.map(txFingerprint)); let n = 0;
+        obj.transactions.forEach(t => { if (!fps.has(txFingerprint(t))) { data.transactions.push(t); n++; } });
+        save(); render(); toast(`${n} transações adicionadas.`);
+      });
+      case 'wipe': if (confirm('Apagar TODOS os dados deste navegador? Baixe um backup antes.')) { data = emptyData(); save(); render(); toast('Dados apagados.'); } return;
+      case 'demo': return loadDemo();
+      case 'copyAI': navigator.clipboard.writeText(aiSummary()).then(() => toast('Resumo copiado.'), () => toast('Não consegui copiar; selecione o texto.')); return;
+    }
+  };
+
+  if (route === 'transacoes') {
+    const upd = () => { ui.tx.q = $('#fq').value; ui.tx.month = $('#fmonth').value; ui.tx.account = $('#facc').value; ui.tx.tag = $('#ftag').value; ui.tx.type = $('#ftype').value; ui.tx.untagged = $('#funtag').checked; };
+    ['#fmonth', '#facc', '#ftag', '#ftype', '#funtag'].forEach(s => $(s).onchange = () => { upd(); render(); });
+    let timer; $('#fq').oninput = () => { clearTimeout(timer); timer = setTimeout(() => { upd(); render(); const q = $('#fq'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 250); };
+  }
+  if (route === 'orcamento') $$('[data-budget]').forEach(inp => inp.onchange = () => { const v = parseFloat(inp.value); if (v > 0) data.budgets[inp.dataset.budget] = v; else delete data.budgets[inp.dataset.budget]; save(); render(); });
+  if (route === 'tags') {
+    $$('[data-rule-match]').forEach(inp => inp.onchange = () => { const r = data.rules.find(x => x.id === inp.dataset.ruleMatch); r.match = inp.value.trim(); save(); });
+    $$('[data-rule-tag]').forEach(sel => sel.onchange = () => { const r = data.rules.find(x => x.id === sel.dataset.ruleTag); r.tagId = sel.value; save(); });
+  }
+  if (route === 'metas') $('#profName').onchange = e => { data.profile.name = e.target.value.trim(); save(); };
+}
+function blankFilter() { return { q: '', account: '', tag: '', type: '', month: '', day: '', untagged: false }; }
+
+function applyPrefs() {
+  if (prefs.theme) document.documentElement.dataset.theme = prefs.theme; else delete document.documentElement.dataset.theme;
+  document.body.classList.toggle('hide-values', !!prefs.hide);
+}
+$('#toggleTheme').onclick = () => {
+  const dark = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  prefs.theme = dark ? 'light' : 'dark'; savePrefs(); applyPrefs();
+};
+$('#toggleHide').onclick = () => { prefs.hide = !prefs.hide; savePrefs(); applyPrefs(); };
+$('#menuToggle').onclick = () => document.body.classList.toggle('menu-open');
+$('#backdrop').onclick = () => document.body.classList.remove('menu-open');
+$('#modalClose').onclick = closeModal;
+$('#modal').onclick = e => { if (e.target.id === 'modal') closeModal(); };
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal').hidden) closeModal(); });
+window.addEventListener('hashchange', render);
+let rsz; window.addEventListener('resize', () => { clearTimeout(rsz); rsz = setTimeout(() => { if (!location.hash || location.hash === '#/inicio') render(); }, 200); });
+
+applyPrefs();
+render();

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Minhas Finanças</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23f2b705'/%3E%3Ctext x='16' y='22' font-size='16' font-family='Arial' font-weight='700' text-anchor='middle' fill='%23111'%3ER$%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <button class="icon-btn menu-toggle" id="menuToggle" aria-label="Abrir menu">☰</button>
+  <div class="brand"><span class="brand-mark">R$</span><span class="brand-name">Minhas Finanças</span></div>
+  <div class="top-actions">
+    <button class="icon-btn" id="toggleHide" title="Ocultar valores" aria-label="Ocultar valores">👁</button>
+    <button class="icon-btn" id="toggleTheme" title="Tema claro/escuro" aria-label="Alternar tema">🌓</button>
+  </div>
+</header>
+
+<aside class="sidebar" id="sidebar">
+  <div class="menu-label">Menu</div>
+  <nav>
+    <a href="#/inicio" data-route="inicio"><span class="ico">⌂</span>Início</a>
+    <a href="#/transacoes" data-route="transacoes"><span class="ico">⇄</span>Transações</a>
+    <a href="#/orcamento" data-route="orcamento"><span class="ico">%</span>Orçamento</a>
+    <a href="#/contas" data-route="contas"><span class="ico">▭</span>Contas</a>
+    <a href="#/faturas" data-route="faturas"><span class="ico">▤</span>Faturas</a>
+    <a href="#/tags" data-route="tags"><span class="ico">⌗</span>Tags</a>
+  </nav>
+  <div class="menu-label">Outros</div>
+  <nav>
+    <a href="#/metas" data-route="metas"><span class="ico">◎</span>Perfil e Metas</a>
+    <a href="#/dados" data-route="dados"><span class="ico">⇪</span>Importar / Backup</a>
+    <a href="#/ia" data-route="ia"><span class="ico">✦</span>Conectar IA</a>
+    <a href="#/ajuda" data-route="ajuda"><span class="ico">?</span>Ajuda</a>
+  </nav>
+  <p class="privacy-note">🔒 Seus dados ficam só neste navegador. Nada é enviado para servidor.</p>
+</aside>
+<div class="backdrop" id="backdrop"></div>
+
+<main id="app" class="main"></main>
+
+<div class="modal" id="modal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true">
+    <div class="modal-head"><h3 id="modalTitle"></h3><button class="icon-btn" id="modalClose" aria-label="Fechar">✕</button></div>
+    <div id="modalBody"></div>
+  </div>
+</div>
+<div class="toast" id="toast" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>
