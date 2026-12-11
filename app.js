@@ -871,5 +871,23 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal
 window.addEventListener('hashchange', render);
 let rsz; window.addEventListener('resize', () => { clearTimeout(rsz); rsz = setTimeout(() => { if (!location.hash || location.hash === '#/inicio') render(); }, 200); });
 
+async function importFromHash() {
+  // Link de importação: #importar=<deflate-raw + base64url>. O fragmento (#) nunca é enviado ao servidor.
+  const m = location.hash.match(/^#importar=([A-Za-z0-9_-]+)$/);
+  if (!m) return false;
+  history.replaceState(null, '', location.pathname + '#/inicio');
+  try {
+    const b64 = m[1].replace(/-/g, '+').replace(/_/g, '/');
+    const bin = Uint8Array.from(atob(b64 + '==='.slice((b64.length + 3) % 4)), c => c.charCodeAt(0));
+    const stream = new Blob([bin]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    const obj = JSON.parse(await new Response(stream).text());
+    if (!obj.transactions) throw new Error('sem transações');
+    if (data.transactions.length && !confirm('Este link substitui os dados que já estão neste navegador. Continuar?')) return true;
+    data = Object.assign(emptyData(), obj); save();
+    toast(`${obj.transactions.length} lançamentos carregados.`);
+  } catch (e) { toast('Link de importação inválido ou navegador sem suporte. Use Importar / Backup.'); }
+  return true;
+}
+
 applyPrefs();
-render();
+importFromHash().finally(render);
