@@ -391,7 +391,7 @@ function contas() {
       const lim = Number(a.limit) || 0;
       return `<div class="card acc-card" style="--c:${a.color}"><div class="type">${KIND_LABEL[a.kind]}</div><h2>${esc(a.name)}</h2>
         <div class="bal neg">${money(used)}</div><div class="muted" style="font-size:13px">em aberto${lim ? ' de ' + fmt(lim) + ' de limite' : ''}</div>
-        ${lim ? `<div class="progress ${used / lim > .3 ? (used / lim > .8 ? 'over' : 'warn') : ''}" style="margin-top:8px"><i style="width:${Math.min(100, used / lim * 100)}%"></i></div><div class="muted" style="font-size:12px;margin-top:4px">${(used / lim * 100).toFixed(0)}% do limite (ideal: abaixo de 30%)</div>` : ''}
+        ${lim ? `<div class="progress ${used / lim > .3 ? (used / lim > .8 ? 'over' : 'warn') : ''}" style="margin-top:8px"><i style="width:${Math.max(0, Math.min(100, used / lim * 100))}%"></i></div><div class="muted" style="font-size:12px;margin-top:4px">${Math.max(0, used / lim * 100).toFixed(0)}% do limite (ideal: abaixo de 30%)</div>` : ''}
         <div class="muted" style="font-size:12px;margin-top:6px">Fecha dia ${a.closingDay || '—'} · vence dia ${a.dueDay || '—'}${open ? ' · próxima: ' + monthLabel(open.key) : ''}</div>
         <div class="modal-actions"><button class="btn sm" data-edit-acc="${a.id}">Editar</button><button class="btn sm" data-acc-tx="${a.id}">Transações</button></div></div>`;
     }
