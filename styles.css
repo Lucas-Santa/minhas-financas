@@ -226,3 +226,13 @@ tr.cur-bill td { background: var(--surface-2); }
 .ladder-row .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .ladder-row .spacer { flex: 1; }
 .ladder-row.done strong { color: var(--green); }
+.st { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--surface-2); color: var(--muted); white-space: nowrap; }
+.st-done, .st-ok { background: rgba(17,163,106,.14); color: var(--green); }
+.st-behind { background: rgba(242,183,5,.18); color: #a16207; }
+.st-late { background: rgba(224,82,60,.15); color: var(--red); }
+.timeline { display: flex; flex-direction: column; gap: 14px; border-left: 2px solid var(--border); margin-left: 6px; padding-left: 16px; }
+.tl-item { position: relative; font-size: 14px; }
+.tl-dot { position: absolute; left: -23px; top: 4px; width: 12px; height: 12px; border-radius: 50%; background: var(--surface-2); border: 2px solid var(--muted); }
+.tl-done .tl-dot, .tl-ok .tl-dot { background: var(--green); border-color: var(--green); }
+.tl-behind .tl-dot { background: var(--accent); border-color: var(--accent); }
+.tl-late .tl-dot { background: var(--red); border-color: var(--red); }

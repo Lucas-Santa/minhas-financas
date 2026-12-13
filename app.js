@@ -182,7 +182,7 @@ function historySVG(rows) {
 }
 
 // ---------- Páginas ----------
-const routes = { inicio, transacoes, orcamento, contas, faturas, tags: tagsPage, metas, dados, ia, ajuda };
+const routes = { inicio, transacoes, orcamento, contas, faturas, tags: tagsPage, metas, progresso, dados, ia, ajuda };
 
 function render() {
   if (sync.locked) { $('#app').innerHTML = lockScreen(); bindLock(); return; }
@@ -536,6 +536,117 @@ function goalCard(g) {
     <div class="muted" style="font-size:13px">${pct.toFixed(1).replace('.', ',')}% · ${pace}</div>${notes}</div>`;
 }
 
+// ---------- Meu progresso ----------
+const KIND_NAME = { valor: 'Juntar dinheiro', renda: 'Renda mensal', conquista: 'Conquista' };
+function goalCur(g, inc) { return g.kind === 'renda' ? inc : g.kind === 'conquista' ? (g.done ? 1 : 0) : (Number(g.current) || 0); }
+function goalPct(g, inc) { if (g.kind === 'conquista') return g.done ? 100 : 0; return g.target ? Math.min(100, goalCur(g, inc) / g.target * 100) : 0; }
+function goalStatus(g, inc) {
+  const today = todayISO();
+  if (g.kind === 'conquista') return g.done ? ['done', 'Conquistada'] : (g.deadline && g.deadline < today ? ['late', 'Atrasada'] : ['todo', 'A conquistar']);
+  if (goalCur(g, inc) >= g.target) return ['done', 'Concluída'];
+  if (g.deadline && g.deadline < today) return ['late', 'Atrasada'];
+  if (g.kind === 'valor' && g.deadline) {
+    const start = new Date((g.start || '2026-12-01') + 'T00:00:00'), end = new Date(g.deadline + 'T00:00:00'), now = new Date();
+    const expected = g.target * Math.min(1, Math.max(0, (now - start) / Math.max(1, end - start)));
+    return goalCur(g, inc) + 0.01 >= expected ? ['ok', 'No ritmo'] : ['behind', 'Abaixo do ritmo'];
+  }
+  return ['todo', 'Em andamento'];
+}
+function goalDetail(g, inc) {
+  const age = g.deadline ? ageAt(g.deadline) : null;
+  const when = g.deadline ? `até ${fmtDate(g.deadline)}${age != null ? ` (${age} anos)` : ''}` : 'sem prazo';
+  if (g.kind === 'conquista') return (g.target ? `Valor estimado <span class="money">${fmt(g.target)}</span> · ` : '') + (g.done ? `conquistada em ${g.doneAt ? fmtDate(g.doneAt) : '—'}` : when);
+  if (g.kind === 'renda') {
+    let extra = '';
+    if (g.deadline && inc < g.target) { const yrs = Math.max(0.1, yearsUntil(g.deadline)); extra = ` · renda precisa crescer <b>${Math.round((Math.pow(g.target / Math.max(inc, 1), 1 / yrs) - 1) * 100).toLocaleString('pt-BR')}% ao ano</b>`; }
+    return `Renda média <span class="money">${fmt(inc)}</span> de <span class="money">${fmt(g.target)}</span>/mês · ${when}${extra}`;
+  }
+  const left = Math.max(0, g.target - (Number(g.current) || 0));
+  let per = '';
+  if (g.deadline && left) { const now = new Date(), dl = new Date(g.deadline + 'T00:00:00'); const m = Math.max(1, (dl.getFullYear() - now.getFullYear()) * 12 + dl.getMonth() - now.getMonth()); per = ` → <b class="money">${fmt(left / m)}/mês</b>`; }
+  return `<span class="money">${fmt(g.current)}</span> de <span class="money">${fmt(g.target)}</span> · faltam <span class="money">${fmt(left)}</span> ${when}${per}`;
+}
+function incomeChart(nextTarget) {
+  const cur = monthKey(new Date());
+  const first = data.transactions.filter(isIncome).map(t => t.date.slice(0, 7)).sort()[0] || cur;
+  const keys = []; for (let k = first; k <= cur && keys.length < 24; k = addMonths(k, 1)) keys.push(k);
+  const rows = keys.slice(-12).map(k => ({ k, v: monthTotals(k).income }));
+  const W = Math.max(320, Math.min(760, window.innerWidth - 90)), H = 220, P = { l: 70, r: 12, t: 14, b: 28 };
+  const max = Math.max(1, nextTarget || 0, ...rows.map(r => r.v)) * 1.08;
+  const y = v => P.t + (H - P.t - P.b) * (1 - v / max);
+  const step = (W - P.l - P.r) / rows.length, bw = Math.min(38, step * 0.6);
+  let g = '';
+  for (let i = 0; i <= 4; i++) { const v = max / 4 * i; g += `<line x1="${P.l}" x2="${W - P.r}" y1="${y(v)}" y2="${y(v)}" stroke="var(--border)"/><text x="${P.l - 6}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="var(--muted)" class="money">${short(v)}</text>`; }
+  rows.forEach((r, i) => {
+    const cx = P.l + step * i + step / 2;
+    g += `<rect x="${cx - bw / 2}" y="${y(r.v)}" width="${bw}" height="${H - P.b - y(r.v)}" rx="4" fill="var(--green)" opacity="${r.k === cur ? 0.55 : 1}"><title>${cap(monthLabel(r.k))}: ${fmt(r.v)}</title></rect>`;
+    g += `<text x="${cx}" y="${H - 9}" text-anchor="middle" font-size="11" fill="var(--muted)">${MONTHS_S[Number(r.k.slice(5)) - 1]}/${r.k.slice(2, 4)}</text>`;
+  });
+  if (nextTarget) g += `<line x1="${P.l}" x2="${W - P.r}" y1="${y(nextTarget)}" y2="${y(nextTarget)}" stroke="var(--accent)" stroke-width="2" stroke-dasharray="6 5"/><text x="${W - P.r}" y="${y(nextTarget) - 6}" text-anchor="end" font-size="12" font-weight="700" fill="var(--accent)">próximo degrau ${short(nextTarget)}</text>`;
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Renda por mês">${g}</svg>`;
+}
+function progresso() {
+  const head = `<div class="page-head"><h1>Meu progresso</h1><span class="spacer"></span><a class="btn" href="#/metas">Editar metas</a></div>`;
+  const goals = data.goals;
+  if (!goals.length) return head + '<div class="card empty-state"><h3>Nenhuma meta ainda</h3><p>Cadastre suas metas em Perfil e Metas.</p></div>';
+  const inc = avgIncome().value;
+  const done = goals.filter(g => goalStatus(g, inc)[0] === 'done').length;
+  const avgPct = goals.reduce((s, g) => s + goalPct(g, inc), 0) / goals.length;
+  const saved = goals.filter(g => g.kind === 'valor' || !g.kind).reduce((s, g) => s + (Number(g.current) || 0), 0);
+  const next = goals.filter(g => g.kind === 'renda' && inc < g.target).sort((a, b) => a.target - b.target)[0];
+  const order = { late: 0, behind: 1, ok: 2, todo: 3, done: 4 };
+  const sorted = [...goals].sort((a, b) => (a.deadline || '9999').localeCompare(b.deadline || '9999') || a.target - b.target);
+  const hist = [];
+  goals.forEach(g => {
+    (g.history || []).forEach(h => { if (h.delta) hist.push({ date: h.date, text: `${esc(g.name)}: ${h.delta > 0 ? '+' : ''}<span class="money">${fmt(h.delta)}</span> → <span class="money">${fmt(h.value)}</span>` }); });
+    if (g.done && g.doneAt) hist.push({ date: g.doneAt, text: `🏆 ${esc(g.name)} conquistada` });
+  });
+  hist.sort((a, b) => b.date.localeCompare(a.date));
+  return head + `
+  <div class="grid kpis">
+    <div class="card"><div class="kpi-label">Metas concluídas</div><div class="kpi-value">${done} <span class="muted" style="font-size:15px">de ${goals.length}</span></div><div class="kpi-foot">${goals.length - done} em andamento</div></div>
+    <div class="card"><div class="kpi-label">Progresso médio</div><div class="kpi-value">${avgPct.toFixed(1).replace('.', ',')}%</div><div class="kpi-foot">média de todas as metas</div></div>
+    <div class="card"><div class="kpi-label">Renda média</div><div class="kpi-value pos">${money(inc)}</div><div class="kpi-foot">${next ? 'próximo degrau: ' + short(next.target) + '/mês' : 'todos os degraus alcançados'}</div></div>
+    <div class="card"><div class="kpi-label">Guardado nas metas</div><div class="kpi-value">${money(saved)}</div><div class="kpi-foot">soma das metas de juntar dinheiro</div></div>
+  </div>
+  <div class="card" style="margin-bottom:16px"><h2>Renda mês a mês</h2><p class="sub">Quanto entrou em cada mês (trabalho + negócios + rendimentos). A linha tracejada é o próximo degrau da escada.</p>${incomeChart(next && next.target)}</div>
+  <div class="card" style="margin-bottom:16px"><h2>Todas as metas</h2><p class="sub">Ordenadas pelo prazo. Use "Registrar valor" sempre que guardar dinheiro para uma meta.</p>
+    <div class="ladder">${sorted.map(g => {
+      const [st, label] = goalStatus(g, inc); const pct = goalPct(g, inc);
+      const action = g.kind === 'valor' || !g.kind ? `<button class="btn sm primary" data-goal-add="${g.id}">+ Registrar valor</button>`
+        : g.kind === 'conquista' ? `<button class="btn sm${g.done ? '' : ' primary'}" data-goal-done="${g.id}">${g.done ? 'Desmarcar' : '✓ Conquistei'}</button>` : '';
+      return `<div class="ladder-row"><div class="row"><strong>${esc(g.name)}</strong><span class="st st-${st}">${label}</span><span class="spacer"></span><span class="muted" style="font-size:12px">${KIND_NAME[g.kind || 'valor']}</span></div>
+        <div class="progress ${st === 'late' ? 'over' : st === 'behind' ? 'warn' : ''}"><i style="width:${pct.toFixed(2)}%;min-width:${pct > 0 ? 3 : 0}px"></i></div>
+        <div class="row" style="align-items:flex-start"><div class="muted" style="font-size:13px;flex:1"><b>${pct.toFixed(1).replace('.', ',')}%</b> · ${goalDetail(g, inc)}</div>${action}</div></div>`;
+    }).join('')}</div></div>
+  <div class="grid two">
+    <div class="card"><h2>Linha do tempo</h2><p class="sub">Seus marcos por data e idade</p>
+      <div class="timeline">${sorted.filter(g => g.deadline).map(g => { const st = goalStatus(g, inc)[0]; return `<div class="tl-item tl-${st}"><span class="tl-dot"></span><div><b>${fmtDate(g.deadline)}</b>${ageAt(g.deadline) != null ? ` · ${ageAt(g.deadline)} anos` : ''}<br>${esc(g.name)}</div></div>`; }).join('')}
+      ${sorted.some(g => !g.deadline) ? `<p class="muted" style="font-size:13px;margin-top:10px">Sem prazo: ${sorted.filter(g => !g.deadline).map(g => esc(g.name)).join(', ')}</p>` : ''}</div></div>
+    <div class="card"><h2>Histórico registrado</h2><p class="sub">Cada valor guardado e cada conquista</p>
+      ${hist.length ? `<div class="list">${hist.slice(0, 50).map(h => `<div style="font-size:14px"><span class="muted num">${fmtDate(h.date)}</span> · ${h.text}</div>`).join('')}</div>` : '<p class="muted">Nada registrado ainda. Quando guardar dinheiro, toque em "+ Registrar valor" na meta.</p>'}</div>
+  </div>`;
+}
+function goalAddForm(g) {
+  openModal('Registrar valor', `
+    <p class="sub">${esc(g.name)} · hoje: <b class="money">${fmt(g.current)}</b> de <span class="money">${fmt(g.target)}</span></p>
+    <div class="form-grid">
+      <label class="field">Valor (R$)<input type="number" step="0.01" id="gaVal" placeholder="Ex.: 500"></label>
+      <label class="field">Data<input type="date" id="gaDate" value="${todayISO()}"></label>
+      <label class="check full"><input type="checkbox" id="gaOut"> É uma retirada (tirei dinheiro da meta)</label>
+    </div>
+    <div class="modal-actions"><button class="btn" id="gaCancel">Cancelar</button><button class="btn primary" id="gaSave">Registrar</button></div>`, body => {
+    $('#gaCancel', body).onclick = closeModal;
+    $('#gaSave', body).onclick = () => {
+      let v = Math.abs(parseFloat($('#gaVal', body).value)); if (!v) return toast('Informe o valor.');
+      if ($('#gaOut', body).checked) v = -v;
+      const cur = fresh(data.goals, g); const value = Math.round(((Number(cur.current) || 0) + v) * 100) / 100;
+      cur.current = value; cur.history = (cur.history || []).concat([{ date: $('#gaDate', body).value || todayISO(), value, delta: v }]);
+      save(); closeModal(); render(); toast(value >= cur.target ? 'Meta concluída! 🎉' : 'Registrado.');
+    };
+  });
+}
+
 function dados() {
   return `<div class="page-head"><h1>Importar / Backup</h1></div>
   <div class="grid two">
@@ -759,7 +870,13 @@ function goalForm(g) {
       const k = $('#mKind', body).value;
       const v = { kind: k, name: $('#mName', body).value.trim(), target: parseFloat($('#mTarget', body).value) || 0, current: k === 'valor' ? parseFloat($('#mCurrent', body).value) || 0 : 0, deadline: $('#mDeadline', body).value, done: k === 'conquista' && $('#mDone', body).checked, notes: $('#mNotes', body).value.trim() };
       if (!v.name || (!v.target && k !== 'conquista')) return toast('Preencha nome e valor.');
-      if (isNew) data.goals.push(Object.assign({ id: uid() }, v)); else Object.assign(fresh(data.goals, g), v);
+      if (k === 'conquista' && v.done && !g.done) v.doneAt = todayISO();
+      if (isNew) data.goals.push(Object.assign({ id: uid(), start: todayISO(), history: k === 'valor' ? [{ date: todayISO(), value: v.current, delta: v.current }] : [] }, v));
+      else {
+        const cur = fresh(data.goals, g);
+        if (k === 'valor' && v.current !== (Number(cur.current) || 0)) cur.history = (cur.history || []).concat([{ date: todayISO(), value: v.current, delta: Math.round((v.current - (Number(cur.current) || 0)) * 100) / 100 }]);
+        Object.assign(cur, v);
+      }
       save(); closeModal(); render();
     };
   });
@@ -911,7 +1028,7 @@ function loadDemo() {
 function bindPage(route) {
   const app = $('#app');
   app.onclick = e => {
-    const el = e.target.closest('[data-act],[data-day],[data-donut],[data-hist],[data-tx],[data-edit-acc],[data-acc-tx],[data-bill],[data-edit-tag],[data-tag-tx],[data-del-rule],[data-edit-goal]');
+    const el = e.target.closest('[data-act],[data-day],[data-donut],[data-hist],[data-tx],[data-edit-acc],[data-acc-tx],[data-bill],[data-edit-tag],[data-tag-tx],[data-del-rule],[data-edit-goal],[data-goal-add],[data-goal-done]');
     if (!el) return;
     const ds = el.dataset;
     if (ds.day) { if (el.classList.contains('blank')) return; ui.tx = Object.assign(blankFilter(), { day: ds.day }); location.hash = '#/transacoes'; return; }
@@ -925,6 +1042,8 @@ function bindPage(route) {
     if (ds.tagTx) { ui.tx = Object.assign(blankFilter(), { tag: ds.tagTx }); location.hash = '#/transacoes'; return; }
     if (ds.delRule) { data.rules = data.rules.filter(r => r.id !== ds.delRule); save(); return render(); }
     if (ds.editGoal) return goalForm(data.goals.find(g => g.id === ds.editGoal));
+    if (ds.goalAdd) return goalAddForm(data.goals.find(g => g.id === ds.goalAdd));
+    if (ds.goalDone) { const g = data.goals.find(x => x.id === ds.goalDone); g.done = !g.done; g.doneAt = g.done ? todayISO() : ''; save(); render(); return toast(g.done ? 'Parabéns! Conquista registrada.' : 'Conquista desmarcada.'); }
     switch (ds.act) {
       case 'prevMonth': ui.month = addMonths(ui.month, -1); return render();
       case 'nextMonth': ui.month = addMonths(ui.month, 1); return render();
