@@ -470,27 +470,70 @@ function tagsPage() {
   </div>`;
 }
 
+function avgIncome() {
+  const cur = monthKey(new Date());
+  const months = [...new Set(data.transactions.filter(isIncome).map(t => t.date.slice(0, 7)))].filter(k => k < cur).sort().slice(-3);
+  if (!months.length) return { value: monthTotals(cur).income, months: [cur] };
+  return { value: months.reduce((s, k) => s + monthTotals(k).income, 0) / months.length, months };
+}
+function ageAt(iso) {
+  const b = data.profile.birth; if (!b || !iso) return null;
+  const [by, bm, bd] = b.split('-').map(Number); const [y, m, d] = iso.split('-').map(Number);
+  return y - by - ((m < bm || (m === bm && d < bd)) ? 1 : 0);
+}
+function yearsUntil(iso) { return (new Date(iso + 'T00:00:00') - new Date()) / (365.25 * 864e5); }
+
 function metas() {
+  const inc = avgIncome(); const age = ageAt(todayISO());
+  const rend = data.goals.filter(g => g.kind === 'renda').sort((a, b) => a.target - b.target);
+  const others = data.goals.filter(g => g.kind !== 'renda').sort((a, b) => (a.deadline || '9999').localeCompare(b.deadline || '9999'));
+  const saved = data.goals.filter(g => !g.kind || g.kind === 'valor').reduce((s, g) => s + (Number(g.current) || 0), 0);
   return `<div class="page-head"><h1>Perfil e Metas</h1><span class="spacer"></span><button class="btn primary" data-act="newGoal">+ Meta</button></div>
   <div class="grid two">
-    <div class="card"><h2>Perfil</h2><label class="field">Seu nome (aparece no início)<input type="text" id="profName" value="${esc(data.profile.name)}"></label></div>
+    <div class="card"><h2>Perfil</h2>
+      <label class="field">Seu nome (aparece no início)<input type="text" id="profName" value="${esc(data.profile.name)}"></label>
+      <label class="field" style="margin-top:10px">Data de nascimento<input type="date" id="profBirth" value="${esc(data.profile.birth || '')}"></label>
+      ${age != null ? `<p class="muted" style="margin-top:8px">Você tem <b>${age} anos</b>.</p>` : ''}</div>
     <div class="card"><h2>Resumo</h2>
+      <p>Renda média: <strong>${money(inc.value)}</strong>/mês <span class="muted" style="font-size:13px">(${inc.months.map(k => MONTHS_S[Number(k.slice(5)) - 1] + '/' + k.slice(2, 4)).join(', ')})</span></p>
       <p>Saldo em conta: <strong>${money(cashBalance())}</strong></p>
-      <p>Guardado nas metas: <strong>${money(data.goals.reduce((s, g) => s + (Number(g.current) || 0), 0))}</strong></p></div>
+      <p>Guardado nas metas: <strong>${money(saved)}</strong></p></div>
   </div>
-  <div class="grid acc-grid">${data.goals.length ? data.goals.map(g => {
-    const pct = g.target ? (g.current / g.target) * 100 : 0;
-    let pace = '';
-    if (g.deadline) {
-      const now = new Date(); const dl = new Date(g.deadline + 'T00:00:00');
-      const months = Math.max(1, (dl.getFullYear() - now.getFullYear()) * 12 + dl.getMonth() - now.getMonth());
-      pace = `Faltam ${fmt(Math.max(0, g.target - g.current))} até ${fmtDate(g.deadline)} → <strong class="money">${fmt(Math.max(0, g.target - g.current) / months)}/mês</strong>`;
-    }
-    return `<div class="card"><div class="card-head"><h2>${esc(g.name)}</h2><span class="spacer"></span><button class="btn sm" data-edit-goal="${g.id}">Editar</button></div>
-      <div class="kpi-value">${money(g.current)} <span class="muted" style="font-size:14px">de <span class="money">${fmt(g.target)}</span></span></div>
-      <div class="progress" style="margin:10px 0"><i style="width:${Math.min(100, pct)}%"></i></div>
-      <div class="muted" style="font-size:13px">${pct.toFixed(1)}% · ${pace}</div></div>`;
-  }).join('') : '<div class="card empty-state"><h3>Nenhuma meta</h3><p>Ex.: Entrada do apartamento — R$90.000 até 01/07/2027.</p></div>'}</div>`;
+  ${rend.length ? `<div class="card" style="margin-bottom:16px"><h2>Escada de renda mensal</h2><p class="sub">Trabalho + negócios + rendimentos. O progresso usa sua renda média real e se atualiza sozinho.</p>
+    <div class="ladder">${rend.map(g => ladderRow(g, inc.value)).join('')}</div></div>` : ''}
+  <div class="grid acc-grid">${others.length ? others.map(goalCard).join('') : '<div class="card empty-state"><h3>Nenhuma meta</h3><p>Ex.: Entrada do apartamento — R$90.000 até 01/07/2027.</p></div>'}</div>`;
+}
+function ladderRow(g, cur) {
+  const pct = g.target ? Math.min(100, cur / g.target * 100) : 0; const reached = cur >= g.target;
+  let info = 'sem prazo';
+  if (g.deadline) {
+    const yrs = Math.max(0.1, yearsUntil(g.deadline)); const age = ageAt(g.deadline);
+    const growth = cur > 0 ? (Math.pow(g.target / cur, 1 / yrs) - 1) * 100 : null;
+    info = `até ${fmtDate(g.deadline)}${age != null ? ` (${age} anos)` : ''}${reached ? ' · <b class="pos">alcançada ✓</b>' : growth != null ? ` · renda precisa crescer <b>${Math.round(growth).toLocaleString('pt-BR')}% ao ano</b>` : ''}`;
+  } else if (reached) info = '<b class="pos">alcançada ✓</b>';
+  return `<div class="ladder-row${reached ? ' done' : ''}"><div class="row"><strong>${esc(g.name)}</strong><span class="spacer"></span><span class="money num" style="white-space:nowrap">${fmt(g.target)}/mês</span><button class="btn sm" data-edit-goal="${g.id}">Editar</button></div>
+    <div class="progress"><i style="width:${pct.toFixed(2)}%;min-width:${pct > 0 ? 3 : 0}px"></i></div>
+    <div class="muted" style="font-size:13px">${pct.toFixed(1).replace('.', ',')}% · ${info}${g.notes ? '<br>' + esc(g.notes) : ''}</div></div>`;
+}
+function goalCard(g) {
+  const age = g.deadline ? ageAt(g.deadline) : null;
+  const when = g.deadline ? `até ${fmtDate(g.deadline)}${age != null ? ` (${age} anos)` : ''}` : 'sem prazo';
+  const head = `<div class="card-head"><h2>${esc(g.name)}</h2><span class="spacer"></span><button class="btn sm" data-edit-goal="${g.id}">Editar</button></div>`;
+  const notes = g.notes ? `<p class="muted" style="font-size:13px;margin-top:8px">${esc(g.notes)}</p>` : '';
+  if (g.kind === 'conquista') return `<div class="card">${head}
+    <div class="kpi-value ${g.done ? 'pos' : ''}">${g.done ? '✓ Conquistado' : 'A conquistar'}</div>
+    <div class="muted" style="font-size:13px;margin-top:6px">${g.target ? 'Valor estimado <span class="money">' + fmt(g.target) + '</span> · ' : ''}${when}</div>${notes}</div>`;
+  const pct = g.target ? (g.current / g.target) * 100 : 0;
+  let pace = when;
+  if (g.deadline) {
+    const now = new Date(); const dl = new Date(g.deadline + 'T00:00:00');
+    const months = Math.max(1, (dl.getFullYear() - now.getFullYear()) * 12 + dl.getMonth() - now.getMonth());
+    pace = `Faltam ${fmt(Math.max(0, g.target - g.current))} ${when} → <strong class="money">${fmt(Math.max(0, g.target - g.current) / months)}/mês</strong>`;
+  }
+  return `<div class="card">${head}
+    <div class="kpi-value">${money(g.current)} <span class="muted" style="font-size:14px">de <span class="money">${fmt(g.target)}</span></span></div>
+    <div class="progress" style="margin:10px 0"><i style="width:${Math.min(100, pct)}%"></i></div>
+    <div class="muted" style="font-size:13px">${pct.toFixed(1).replace('.', ',')}% · ${pace}</div>${notes}</div>`;
 }
 
 function dados() {
@@ -690,22 +733,33 @@ function tagForm(t) {
 
 function goalForm(g) {
   const isNew = !g;
-  g = g || { name: '', target: '', current: 0, deadline: '' };
+  g = g || { name: '', target: '', current: 0, deadline: '', kind: 'valor', done: false, notes: '' };
+  const kind = g.kind || 'valor';
   openModal(isNew ? 'Nova meta' : 'Editar meta', `
     <div class="form-grid">
+      <label class="field full">Tipo<select id="mKind"><option value="valor" ${kind === 'valor' ? 'selected' : ''}>Juntar dinheiro</option><option value="renda" ${kind === 'renda' ? 'selected' : ''}>Renda mensal</option><option value="conquista" ${kind === 'conquista' ? 'selected' : ''}>Conquista (apartamento, carro…)</option></select></label>
       <label class="field full">Nome<input type="text" id="mName" value="${esc(g.name)}" placeholder="Ex.: Entrada do apartamento"></label>
-      <label class="field">Valor alvo (R$)<input type="number" step="0.01" id="mTarget" value="${g.target}"></label>
-      <label class="field">Já guardado (R$)<input type="number" step="0.01" id="mCurrent" value="${g.current}"></label>
-      <label class="field full">Prazo<input type="date" id="mDeadline" value="${g.deadline}"></label>
+      <label class="field"><span id="mTargetLbl">Valor alvo (R$)</span><input type="number" step="0.01" id="mTarget" value="${g.target || ''}"></label>
+      <label class="field k-valor">Já guardado (R$)<input type="number" step="0.01" id="mCurrent" value="${g.current || 0}"></label>
+      <label class="field full">Prazo<input type="date" id="mDeadline" value="${g.deadline || ''}"></label>
+      <label class="check full k-conquista"><input type="checkbox" id="mDone" ${g.done ? 'checked' : ''}> Já conquistei</label>
+      <label class="field full">Observação<textarea id="mNotes" rows="2">${esc(g.notes || '')}</textarea></label>
     </div>
     <div class="modal-actions">${isNew ? '' : '<button class="btn danger" id="mDel">Excluir</button>'}<button class="btn" id="mCancel">Cancelar</button><button class="btn primary" id="mSave">Salvar</button></div>`, body => {
+    const sync = () => {
+      const k = $('#mKind', body).value;
+      $$('.k-valor', body).forEach(e => e.style.display = k === 'valor' ? '' : 'none');
+      $$('.k-conquista', body).forEach(e => e.style.display = k === 'conquista' ? '' : 'none');
+      $('#mTargetLbl', body).textContent = k === 'renda' ? 'Renda mensal alvo (R$)' : k === 'conquista' ? 'Valor estimado (R$, opcional)' : 'Valor alvo (R$)';
+    };
+    $('#mKind', body).onchange = sync; sync();
     $('#mCancel', body).onclick = closeModal;
     if (!isNew) $('#mDel', body).onclick = () => { if (confirm('Excluir meta?')) { data.goals = data.goals.filter(x => x.id !== g.id); save(); closeModal(); render(); } };
     $('#mSave', body).onclick = () => {
-      const v = { name: $('#mName', body).value.trim(), target: parseFloat($('#mTarget', body).value) || 0, current: parseFloat($('#mCurrent', body).value) || 0, deadline: $('#mDeadline', body).value };
-      if (!v.name || !v.target) return toast('Preencha nome e valor alvo.');
+      const k = $('#mKind', body).value;
+      const v = { kind: k, name: $('#mName', body).value.trim(), target: parseFloat($('#mTarget', body).value) || 0, current: k === 'valor' ? parseFloat($('#mCurrent', body).value) || 0 : 0, deadline: $('#mDeadline', body).value, done: k === 'conquista' && $('#mDone', body).checked, notes: $('#mNotes', body).value.trim() };
+      if (!v.name || (!v.target && k !== 'conquista')) return toast('Preencha nome e valor.');
       if (isNew) data.goals.push(Object.assign({ id: uid() }, v)); else Object.assign(fresh(data.goals, g), v);
-      touch('goals');
       save(); closeModal(); render();
     };
   });
@@ -925,7 +979,7 @@ function bindPage(route) {
       btn.disabled = false; btn.textContent = 'Ativar';
     }
   };
-  if (route === 'metas') $('#profName').onchange = e => { data.profile.name = e.target.value.trim(); touch('profile'); save(); };
+  if (route === 'metas') { $('#profName').onchange = e => { data.profile.name = e.target.value.trim(); save(); }; $('#profBirth').onchange = e => { data.profile.birth = e.target.value; save(); render(); }; }
 }
 function blankFilter() { return { q: '', account: '', tag: '', type: '', month: '', day: '', untagged: false }; }
 
