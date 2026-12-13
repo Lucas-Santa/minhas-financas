@@ -66,7 +66,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const BRL = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
-const fmt = v => BRL.format(v || 0);
+const fmt = v => BRL.format(Math.round((v || 0) * 100) / 100 + 0);
 const money = (v, cls = '') => `<span class="money num ${cls}">${fmt(v)}</span>`;
 function short(v) {
   const a = Math.abs(v);
