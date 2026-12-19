@@ -486,7 +486,7 @@ function yearsUntil(iso) { return (new Date(iso + 'T00:00:00') - new Date()) / (
 function metas() {
   const inc = avgIncome(); const age = ageAt(todayISO());
   const rend = data.goals.filter(g => g.kind === 'renda').sort((a, b) => a.target - b.target);
-  const others = data.goals.filter(g => g.kind !== 'renda').sort((a, b) => (a.deadline || '9999').localeCompare(b.deadline || '9999'));
+  const others = data.goals.filter(g => g.kind !== 'renda').sort((a, b) => byPrio(a, b) || (a.deadline || '9999').localeCompare(b.deadline || '9999'));
   const saved = data.goals.filter(g => !g.kind || g.kind === 'valor').reduce((s, g) => s + (Number(g.current) || 0), 0);
   return `<div class="page-head"><h1>Perfil e Metas</h1><span class="spacer"></span><button class="btn primary" data-act="newGoal">+ Meta</button></div>
   <div class="grid two">
@@ -515,10 +515,12 @@ function ladderRow(g, cur) {
     <div class="progress"><i style="width:${pct.toFixed(2)}%;min-width:${pct > 0 ? 3 : 0}px"></i></div>
     <div class="muted" style="font-size:13px">${pct.toFixed(1).replace('.', ',')}% · ${info}${g.notes ? '<br>' + esc(g.notes) : ''}</div></div>`;
 }
+const prioRank = g => g.priority ? (Number(g.prioRank) || 50) : 99;
+const byPrio = (a, b) => prioRank(a) - prioRank(b);
 function goalCard(g) {
   const age = g.deadline ? ageAt(g.deadline) : null;
   const when = g.deadline ? `até ${fmtDate(g.deadline)}${age != null ? ` (${age} anos)` : ''}` : 'sem prazo';
-  const head = `<div class="card-head"><h2>${esc(g.name)}</h2><span class="spacer"></span><button class="btn sm" data-edit-goal="${g.id}">Editar</button></div>`;
+  const head = `<div class="card-head"><h2>${esc(g.name)}</h2>${g.priority ? '<span class="st st-prio">★ Prioridade</span>' : ''}<span class="spacer"></span><button class="btn sm" data-edit-goal="${g.id}">Editar</button></div>`;
   const notes = g.notes ? `<p class="muted" style="font-size:13px;margin-top:8px">${esc(g.notes)}</p>` : '';
   if (g.kind === 'conquista') return `<div class="card">${head}
     <div class="kpi-value ${g.done ? 'pos' : ''}">${g.done ? '✓ Conquistado' : 'A conquistar'}</div>
@@ -595,7 +597,7 @@ function progresso() {
   const saved = goals.filter(g => g.kind === 'valor' || !g.kind).reduce((s, g) => s + (Number(g.current) || 0), 0);
   const next = goals.filter(g => g.kind === 'renda' && inc < g.target).sort((a, b) => a.target - b.target)[0];
   const order = { late: 0, behind: 1, ok: 2, todo: 3, done: 4 };
-  const sorted = [...goals].sort((a, b) => (a.deadline || '9999').localeCompare(b.deadline || '9999') || a.target - b.target);
+  const sorted = [...goals].sort((a, b) => byPrio(a, b) || (a.deadline || '9999').localeCompare(b.deadline || '9999') || a.target - b.target);
   const hist = [];
   goals.forEach(g => {
     (g.history || []).forEach(h => { if (h.delta) hist.push({ date: h.date, text: `${esc(g.name)}: ${h.delta > 0 ? '+' : ''}<span class="money">${fmt(h.delta)}</span> → <span class="money">${fmt(h.value)}</span>` }); });
@@ -610,12 +612,12 @@ function progresso() {
     <div class="card"><div class="kpi-label">Guardado nas metas</div><div class="kpi-value">${money(saved)}</div><div class="kpi-foot">soma das metas de juntar dinheiro</div></div>
   </div>
   <div class="card" style="margin-bottom:16px"><h2>Renda mês a mês</h2><p class="sub">Quanto entrou em cada mês (trabalho + negócios + rendimentos). A linha tracejada é o próximo degrau da escada.</p>${incomeChart(next && next.target)}</div>
-  <div class="card" style="margin-bottom:16px"><h2>Todas as metas</h2><p class="sub">Ordenadas pelo prazo. Use "Registrar valor" sempre que guardar dinheiro para uma meta.</p>
+  <div class="card" style="margin-bottom:16px"><h2>Todas as metas</h2><p class="sub">Prioridades primeiro, depois pelo prazo. Use "Registrar valor" sempre que guardar dinheiro para uma meta.</p>
     <div class="ladder">${sorted.map(g => {
       const [st, label] = goalStatus(g, inc); const pct = goalPct(g, inc);
       const action = g.kind === 'valor' || !g.kind ? `<button class="btn sm primary" data-goal-add="${g.id}">+ Registrar valor</button>`
         : g.kind === 'conquista' ? `<button class="btn sm${g.done ? '' : ' primary'}" data-goal-done="${g.id}">${g.done ? 'Desmarcar' : '✓ Conquistei'}</button>` : '';
-      return `<div class="ladder-row"><div class="row"><strong>${esc(g.name)}</strong><span class="st st-${st}">${label}</span><span class="spacer"></span><span class="muted" style="font-size:12px">${KIND_NAME[g.kind || 'valor']}</span></div>
+      return `<div class="ladder-row"><div class="row"><strong>${esc(g.name)}</strong>${g.priority ? '<span class="st st-prio">★ Prioridade</span>' : ''}<span class="st st-${st}">${label}</span><span class="spacer"></span><span class="muted" style="font-size:12px">${KIND_NAME[g.kind || 'valor']}</span></div>
         <div class="progress ${st === 'late' ? 'over' : st === 'behind' ? 'warn' : ''}"><i style="width:${pct.toFixed(2)}%;min-width:${pct > 0 ? 3 : 0}px"></i></div>
         <div class="row" style="align-items:flex-start"><div class="muted" style="font-size:13px;flex:1"><b>${pct.toFixed(1).replace('.', ',')}%</b> · ${goalDetail(g, inc)}</div>${action}</div></div>`;
     }).join('')}</div></div>
@@ -854,6 +856,7 @@ function goalForm(g) {
       <label class="field k-valor">Já guardado (R$)<input type="number" step="0.01" id="mCurrent" value="${g.current || 0}"></label>
       <label class="field full">Prazo<input type="date" id="mDeadline" value="${g.deadline || ''}"></label>
       <label class="check full k-conquista"><input type="checkbox" id="mDone" ${g.done ? 'checked' : ''}> Já conquistei</label>
+      <label class="check full"><input type="checkbox" id="mPrio" ${g.priority ? 'checked' : ''}> Meta prioritária</label>
       <label class="field full">Observação<textarea id="mNotes" rows="2">${esc(g.notes || '')}</textarea></label>
     </div>
     <div class="modal-actions">${isNew ? '' : '<button class="btn danger" id="mDel">Excluir</button>'}<button class="btn" id="mCancel">Cancelar</button><button class="btn primary" id="mSave">Salvar</button></div>`, body => {
@@ -868,7 +871,7 @@ function goalForm(g) {
     if (!isNew) $('#mDel', body).onclick = () => { if (confirm('Excluir meta?')) { data.goals = data.goals.filter(x => x.id !== g.id); save(); closeModal(); render(); } };
     $('#mSave', body).onclick = () => {
       const k = $('#mKind', body).value;
-      const v = { kind: k, name: $('#mName', body).value.trim(), target: parseFloat($('#mTarget', body).value) || 0, current: k === 'valor' ? parseFloat($('#mCurrent', body).value) || 0 : 0, deadline: $('#mDeadline', body).value, done: k === 'conquista' && $('#mDone', body).checked, notes: $('#mNotes', body).value.trim() };
+      const v = { kind: k, name: $('#mName', body).value.trim(), target: parseFloat($('#mTarget', body).value) || 0, current: k === 'valor' ? parseFloat($('#mCurrent', body).value) || 0 : 0, deadline: $('#mDeadline', body).value, done: k === 'conquista' && $('#mDone', body).checked, notes: $('#mNotes', body).value.trim(), priority: $('#mPrio', body).checked };
       if (!v.name || (!v.target && k !== 'conquista')) return toast('Preencha nome e valor.');
       if (k === 'conquista' && v.done && !g.done) v.doneAt = todayISO();
       if (isNew) data.goals.push(Object.assign({ id: uid(), start: todayISO(), history: k === 'valor' ? [{ date: todayISO(), value: v.current, delta: v.current }] : [] }, v));

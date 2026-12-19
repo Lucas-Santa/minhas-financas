@@ -236,3 +236,4 @@ tr.cur-bill td { background: var(--surface-2); }
 .tl-done .tl-dot, .tl-ok .tl-dot { background: var(--green); border-color: var(--green); }
 .tl-behind .tl-dot { background: var(--accent); border-color: var(--accent); }
 .tl-late .tl-dot { background: var(--red); border-color: var(--red); }
+.st-prio { background: rgba(242,183,5,.22); color: #a16207; margin-left: 6px; }
