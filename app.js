@@ -147,11 +147,11 @@ function applyRules(t) {
 }
 
 // ---------- SVG ----------
-function donutSVG(parts, total, centerTop, centerBottom) {
+function donutSVG(parts, total, centerTop, centerBottom, fv = fmt) {
   const r = 70, c = 2 * Math.PI * r; let off = 0;
   const segs = parts.filter(p => p.value > 0).map(p => {
     const len = total ? (p.value / total) * c : 0;
-    const s = `<circle r="${r}" cx="100" cy="100" fill="none" stroke="${p.color}" stroke-width="26" stroke-dasharray="${Math.max(len - 1.5, 0)} ${c}" stroke-dashoffset="${-off}" transform="rotate(-90 100 100)"><title>${esc(p.name)}: ${fmt(p.value)}</title></circle>`;
+    const s = `<circle r="${r}" cx="100" cy="100" fill="none" stroke="${p.color}" stroke-width="26" stroke-dasharray="${Math.max(len - 1.5, 0)} ${c}" stroke-dashoffset="${-off}" transform="rotate(-90 100 100)"><title>${esc(p.name)}: ${fv(p.value)}</title></circle>`;
     off += len; return s;
   }).join('');
   return `<svg viewBox="0 0 200 200" width="210" height="210" role="img" aria-label="Gráfico de rosca">
@@ -384,6 +384,72 @@ function transacoes() {
   </div>`;
 }
 
+// ---------- Divisão do orçamento (6 partes) ----------
+const BUCKETS = [
+  { id: 'liberdade', name: 'Liberdade Financeira', color: '#7c6cf0', def: 25, hint: 'Investir: reserva de emergência e os R$100 mil.' },
+  { id: 'fixos', name: 'Custos Fixos', color: '#1e8fff', def: 30, hint: 'O que não dá para cortar de uma hora para outra: aluguel, contas, mercado, transporte, saúde, dívidas.' },
+  { id: 'conforto', name: 'Conforto', color: '#f472b6', def: 15, hint: 'Deixa a vida mais fácil: Uber/99, delivery, assinaturas, compras.' },
+  { id: 'metas', name: 'Metas', color: '#a21caf', def: 15, hint: 'Guardar para gastos previstos: mudança, carro, viagem, presentes.' },
+  { id: 'prazeres', name: 'Prazeres', color: '#fb8c00', def: 10, hint: 'Lazer: bar, cinema, eventos, jogos.' },
+  { id: 'conhecimento', name: 'Conhecimento', color: '#facc15', def: 5, hint: 'Cursos, mentorias, livros.' },
+];
+const TAG_BUCKET = { 'Moradia': 'fixos', 'Alimentação': 'fixos', 'Transporte': 'fixos', 'Saúde': 'fixos', 'Contas fixas': 'fixos', 'Dívidas': 'fixos', 'Assinaturas': 'conforto', 'Compras': 'conforto', 'Cuidados pessoais': 'conforto', 'Lazer': 'prazeres', 'Investimentos': 'liberdade' };
+const NO_BUCKET_TAGS = ['Renda', 'Reembolsos'];
+function allocDefaults() { const o = {}; BUCKETS.forEach(b => { o[b.id] = b.def; }); return o; }
+function allocSaved() { return Object.assign(allocDefaults(), (data.profile || {}).alloc || {}); }
+function allocTotal(a) { return BUCKETS.reduce((s, b) => s + (Number(a[b.id]) || 0), 0); }
+function tagBucket(t) { if (!t) return ''; if (t.bucket !== undefined) return t.bucket; return TAG_BUCKET[t.name] || ''; }
+function bucketSpent(txs) {
+  const by = {}; BUCKETS.forEach(b => { by[b.id] = 0; }); let out = 0;
+  txs.forEach(t => {
+    if (isInvest(t)) { by.liberdade += t.amount; return; }
+    if (!isExpense(t)) return;
+    const b = tagBucket(tagById((t.tags || [])[0]));
+    if (b && by[b] !== undefined) by[b] += t.amount; else out += t.amount;
+  });
+  return { by, out };
+}
+function allocDonut(a) {
+  const total = allocTotal(a);
+  return donutSVG(BUCKETS.map(b => ({ name: b.name, value: Number(a[b.id]) || 0, color: b.color })), Math.max(total, 100), total + '%', 'Total', v => v + '%');
+}
+function divisaoCards(txs) {
+  const a = ui.allocDraft || allocSaved(), saved = allocSaved(), total = allocTotal(a);
+  const incMonth = txs.filter(isIncome).reduce((s, t) => s + t.amount, 0);
+  const base = incMonth || avgIncome().value; const baseLabel = incMonth ? 'renda do mês' : 'média de renda';
+  ui.allocBase = base;
+  const { by, out } = bucketSpent(txs);
+  const saveBucket = id => id === 'liberdade' || id === 'metas';
+  return `<div class="grid alloc-grid">
+    <div class="card"><h2>Visualização de uso</h2><p class="sub">Como a sua renda deve ser dividida.</p>
+      <div class="donut-wrap" id="allocDonut">${allocDonut(a)}</div>
+      <div class="alloc-legend">${BUCKETS.map(b => `<span><i class="dot" style="background:${b.color}"></i>${b.name}</span>`).join('')}</div>
+      <button class="btn block" id="allocReset">Resetar valores</button></div>
+    <div class="card"><div class="card-head"><h2>Controle de orçamento</h2><span class="spacer"></span><span class="pill ${total === 100 ? '' : 'pill-warn'}" id="allocTotal">Total ${total}%</span></div>
+      <p class="sub">Defina quanto da ${baseLabel} (${fmt(base)}) vai para cada parte. O total precisa dar 100%.</p>
+      ${BUCKETS.map(b => { const p = Number(a[b.id]) || 0; return `<div class="alloc-row"><div class="row"><strong>${b.name}</strong><span class="spacer"></span><b id="alP-${b.id}">${p}%</b></div>
+        <input type="range" min="0" max="100" step="1" value="${p}" data-alloc="${b.id}" style="accent-color:${b.color}" aria-label="${b.name}">
+        <div class="muted" style="font-size:12px"><span id="alV-${b.id}" class="money">${fmt(base * p / 100)}</span> por mês · ${esc(b.hint)}</div></div>`; }).join('')}
+      <button class="btn primary block" id="allocSave" ${total === 100 ? '' : 'disabled'}>Salvar</button></div>
+  </div>
+  <div class="card" style="margin-bottom:16px"><h2>Planejado x real · ${monthLabel(ui.month)}</h2>
+    <p class="sub">Liberdade Financeira conta as transferências com a tag Investimentos. Para mudar a parte de uma tag, use a lista "Limite por tag" abaixo.</p>
+    <div class="list">${BUCKETS.map(b => {
+      const plan = base * (Number(saved[b.id]) || 0) / 100, real = by[b.id], pct = plan ? real / plan * 100 : 0, sv = saveBucket(b.id);
+      const cls = sv ? (pct >= 100 ? '' : 'warn') : (pct > 100 ? 'over' : pct > 80 ? 'warn' : '');
+      const msg = sv ? (real >= plan ? 'meta do mês batida' : 'faltam ' + fmt(plan - real)) : (real > plan ? 'passou ' + fmt(real - plan) : 'resta ' + fmt(plan - real));
+      return `<div class="list-item"><div class="row"><span class="dot" style="background:${b.color}"></span><strong>${b.name}</strong><span class="spacer"></span>
+        <span class="money">${fmt(real)}</span><span class="muted">de ${fmt(plan)}</span></div>
+        <div class="progress ${cls}"><i style="width:${Math.min(pct, 100)}%"></i></div>
+        <div class="muted" style="font-size:12px">${pct.toFixed(0)}% · ${pctStr(real, base)} da renda · ${msg}</div></div>`;
+    }).join('')}
+    ${out ? `<div class="muted" style="font-size:13px">Fora da divisão (tags sem parte ou sem tag): <b class="money">${fmt(out)}</b> · ${pctStr(out, base)} da renda</div>` : ''}</div></div>`;
+}
+function bucketSelect(t) {
+  const cur = tagBucket(t);
+  return `<select data-bucket="${t.id}" aria-label="Parte de ${esc(t.name)}" style="width:150px"><option value="">Fora da divisão</option>${BUCKETS.map(b => `<option value="${b.id}" ${cur === b.id ? 'selected' : ''}>${b.name}</option>`).join('')}</select>`;
+}
+
 function orcamento() {
   const { txs } = monthTotals(ui.month);
   const spent = {}; txs.filter(isExpense).forEach(t => { const id = (t.tags || [])[0]; if (id) spent[id] = (spent[id] || 0) + t.amount; });
@@ -392,16 +458,18 @@ function orcamento() {
   const totalExp = txs.filter(isExpense).reduce((s, t) => s + t.amount, 0);
   const totalInc = txs.filter(isIncome).reduce((s, t) => s + t.amount, 0);
   return `<div class="page-head"><h1>Orçamento</h1><span class="spacer"></span>${monthNav()}</div>
+  ${divisaoCards(txs)}
   <div class="grid kpis" style="grid-template-columns:repeat(3,minmax(0,1fr))">
     <div class="card"><div class="kpi-label">Orçado no mês</div><div class="kpi-value">${money(totalBudget)}</div></div>
     <div class="card"><div class="kpi-label">Gasto nas tags orçadas</div><div class="kpi-value neg">${money(totalSpentBud)}</div></div>
     <div class="card"><div class="kpi-label">Disponível</div><div class="kpi-value ${totalBudget - totalSpentBud >= 0 ? 'pos' : 'neg'}">${money(totalBudget - totalSpentBud)}</div></div>
   </div>
-  <div class="card"><h2>Limite mensal por tag</h2><p class="sub">Defina quanto pode gastar por mês em cada tag. Vale para todos os meses.</p>
+  <div class="card"><h2>Limite por tag</h2><p class="sub">Escolha a parte da divisão de cada tag e, se quiser, um limite mensal em reais. Vale para todos os meses.</p>
   <div class="list">${data.tags.filter(t => t.name !== 'Renda').map(t => {
     const b = Number(data.budgets[t.id]) || 0; const s = spent[t.id] || 0; const pct = b ? s / b * 100 : 0;
     return `<div class="list-item"><div class="row"><span class="dot" style="background:${t.color}"></span><strong>${esc(t.name)}</strong><span class="spacer"></span>
-      <input type="number" min="0" step="10" data-budget="${t.id}" value="${b || ''}" placeholder="sem limite" aria-label="Limite ${esc(t.name)}" style="width:120px"></div>
+      <span class="tag-ctrls">${NO_BUCKET_TAGS.includes(t.name) ? '' : bucketSelect(t)}
+      <input type="number" min="0" step="10" data-budget="${t.id}" value="${b || ''}" placeholder="sem limite" aria-label="Limite ${esc(t.name)}" style="width:120px"></span></div>
       <div class="muted" style="font-size:13px">Gasto <b class="money">${fmt(s)}</b> · ${pctStr(s, totalExp)} das despesas${totalInc ? ' · ' + pctStr(s, totalInc) + ' da renda' : ''}</div>
       ${b ? `<div class="progress ${pct > 100 ? 'over' : pct > 80 ? 'warn' : ''}"><i style="width:${Math.min(pct, 100)}%"></i></div><div class="muted" style="font-size:12px">${pct.toFixed(0)}% usado · ${pct > 100 ? 'passou ' + fmt(s - b) : 'resta ' + fmt(b - s)}</div>` : ''}</div>`;
   }).join('')}</div></div>`;
@@ -709,6 +777,7 @@ function aiSummary() {
     tagBreakdown(t.txs.filter(isExpense)).forEach(p => lines.push(`  · ${p.name}: ${fmt(p.value)}`));
   }
   if (data.goals.length) { lines.push('\nMetas:'); data.goals.forEach(g => lines.push(`- ${g.name}: ${fmt(g.current)} de ${fmt(g.target)}${g.deadline ? ' até ' + fmtDate(g.deadline) : ''}`)); }
+  const al = allocSaved(); lines.push('\nDivisão da renda: ' + BUCKETS.map(b => `${b.name} ${al[b.id]}%`).join(', '));
   const budgets = data.tags.filter(t => data.budgets[t.id]);
   if (budgets.length) { lines.push('\nOrçamentos mensais:'); budgets.forEach(t => lines.push(`- ${t.name}: ${fmt(data.budgets[t.id])}`)); }
   return lines.join('\n');
@@ -1084,6 +1153,22 @@ function bindPage(route) {
     const upd = () => { ui.tx.q = $('#fq').value; ui.tx.month = $('#fmonth').value; ui.tx.account = $('#facc').value; ui.tx.tag = $('#ftag').value; ui.tx.type = $('#ftype').value; ui.tx.untagged = $('#funtag').checked; };
     ['#fmonth', '#facc', '#ftag', '#ftype', '#funtag'].forEach(s => $(s).onchange = () => { upd(); render(); });
     let timer; $('#fq').oninput = () => { clearTimeout(timer); timer = setTimeout(() => { upd(); render(); const q = $('#fq'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 250); };
+  }
+  if (route === 'orcamento') {
+    const upd = () => {
+      const a = ui.allocDraft, total = allocTotal(a);
+      BUCKETS.forEach(b => { $('#alP-' + b.id).textContent = (a[b.id] || 0) + '%'; $('#alV-' + b.id).textContent = fmt(ui.allocBase * (a[b.id] || 0) / 100); });
+      $('#allocDonut').innerHTML = allocDonut(a);
+      const tp = $('#allocTotal'); tp.textContent = 'Total ' + total + '%'; tp.classList.toggle('pill-warn', total !== 100);
+      $('#allocSave').disabled = total !== 100;
+    };
+    $$('[data-alloc]').forEach(inp => inp.oninput = () => { ui.allocDraft = ui.allocDraft || allocSaved(); ui.allocDraft[inp.dataset.alloc] = Number(inp.value); upd(); });
+    $('#allocReset').onclick = () => { ui.allocDraft = allocDefaults(); render(); toast('Valores padrão de volta. Toque em Salvar para manter.'); };
+    $('#allocSave').onclick = () => {
+      const a = ui.allocDraft || allocSaved(); if (allocTotal(a) !== 100) return toast('O total precisa dar 100%.');
+      data.profile = data.profile || {}; data.profile.alloc = Object.assign({}, a); ui.allocDraft = null; touch('profile'); save(); render(); toast('Divisão salva.');
+    };
+    $$('[data-bucket]').forEach(sel => sel.onchange = () => { const t = tagById(sel.dataset.bucket); if (!t) return; fresh(data.tags, t).bucket = sel.value; touch('tags'); save(); render(); });
   }
   if (route === 'orcamento') $$('[data-budget]').forEach(inp => inp.onchange = () => { const v = parseFloat(inp.value); if (v > 0) data.budgets[inp.dataset.budget] = v; else delete data.budgets[inp.dataset.budget]; touch('budgets'); save(); render(); });
   if (route === 'tags') {
